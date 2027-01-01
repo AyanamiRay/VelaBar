@@ -1,5 +1,5 @@
 [Unit]
-Description=Smooth Panel — Rust Debian taskbar manage
+Description=Smooth Panel — Rust Debian taskbar manager
 Documentation=https://github.com/AyanamiRay/gnome-smooth-panel
 PartOf=graphical-session.target
 After=graphical-session.target

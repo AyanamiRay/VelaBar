@@ -27,7 +27,7 @@ for arg in "$@"; do
         --release) FORCE_RELEASE=1 ;;
         -h|--help)
             cat <<'EOF'
-smooth-panel installe
+smooth-panel installer
 
 Options:
   --autostart       Enable bug-free Debian boot autostart (`sp service install`)

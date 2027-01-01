@@ -67,7 +67,7 @@ echo "==> 5. Testing boot autostart install + status + gnome replace/restore + d
 "$BIN" gnome replace --no-start --no-autostart
 "$BIN" gnome status
 "$BIN" gnome restore
-"$BIN" docto
+"$BIN" doctor
 
 echo '==> 6. Testing clean process-tree shutdown (`sp down`)'
 "$BIN" down
