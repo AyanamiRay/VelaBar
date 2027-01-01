@@ -999,7 +999,6 @@ version = "0.1.0"
 dependencies = [
  "anstream 0.6.21",
  "anyhow",
- "chrono",
  "clap",
  "ctrlc",
  "indicatif",
@@ -1008,7 +1007,6 @@ dependencies = [
  "serde_json",
  "sp-core",
  "sp-panel",
- "tempfile",
  "tracing",
  "tracing-subscriber",
 ]
@@ -1034,7 +1032,6 @@ dependencies = [
  "cosmic-text",
  "ctrlc",
  "png",
- "serde",
  "serde_json",
  "sp-core",
  "tempfile",

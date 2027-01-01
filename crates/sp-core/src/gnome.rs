@@ -269,10 +269,10 @@ fn find_gnome_panel_pids() -> Vec<u32> {
             let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
                 continue;
             };
-            if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
-                if comm.trim() == "gnome-panel" {
-                    pids.push(pid);
-                }
+            if std::fs::read_to_string(entry.path().join("comm"))
+                .is_ok_and(|comm| comm.trim() == "gnome-panel")
+            {
+                pids.push(pid);
             }
         }
         pids

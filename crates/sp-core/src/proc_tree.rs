@@ -104,11 +104,9 @@ fn direct_children(pid: u32) -> Vec<u32> {
             for entry in entries.flatten() {
                 let children_file = entry.path().join("children");
                 if let Ok(text) = std::fs::read_to_string(children_file) {
-                    for tok in text.split_whitespace() {
-                        if let Ok(c) = tok.parse::<u32>() {
-                            if !kids.contains(&c) {
-                                kids.push(c);
-                            }
+                    for c in text.split_whitespace().filter_map(|t| t.parse::<u32>().ok()) {
+                        if !kids.contains(&c) {
+                            kids.push(c);
                         }
                     }
                 }
