@@ -19,6 +19,10 @@ tiny-skia.workspace = true
 tracing.workspace = true
 x11rb.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+zbus.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 

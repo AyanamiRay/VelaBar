@@ -58,6 +58,9 @@ echo "==> 4. Testing live IPC status, windows, settings hot-reload"
 "$BIN" settings set panel.position top
 "$BIN" settings set panel.theme nord
 "$BIN" settings set panel.height 40
+"$BIN" settings set panel.floating true
+"$BIN" settings set panel.opacity 92
+"$BIN" settings set panel.monitor all
 "$BIN" status --json | grep -q '"position": "top"'
 "$BIN" status --json | grep -q '"theme": "nord"'
 

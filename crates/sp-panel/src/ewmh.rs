@@ -1,6 +1,7 @@
 //! X11 EWMH / ICCCM / RandR monitor, dock strut, workspace, and window-list management.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use anyhow::Result;
 use sp_core::ipc::{WindowSummary, WorkspaceSummary};
@@ -14,6 +15,11 @@ use x11rb::protocol::xproto::{
 use x11rb::wrapper::ConnectionExt as WrapperExt;
 
 use crate::atoms::Atoms;
+use crate::icon_cache::RgbaIcon;
+
+/// Margin around the bar when `panel.floating = true`.
+pub const FLOATING_MARGIN_X: i32 = 8;
+pub const FLOATING_MARGIN_Y: i32 = 5;
 
 /// Resolved physical monitor geometry in root screen coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,16 +34,39 @@ pub struct MonitorGeometry {
     pub primary: bool,
 }
 
-/// Decoded RGBA icon bitmap (from `_NET_WM_ICON` or `.desktop` PNG).
-#[derive(Debug, Clone)]
-pub struct RgbaIcon {
-    pub width: u32,
-    pub height: u32,
-    /// Premultiplied RGBA8 pixels ready for `tiny_skia::PixmapRef`.
-    pub premul_rgba: Vec<u8>,
+impl MonitorGeometry {
+    #[must_use]
+    pub const fn contains_point(&self, px: i32, py: i32) -> bool {
+        px >= self.x
+            && px < self.x + self.width as i32
+            && py >= self.y
+            && py < self.y + self.height as i32
+    }
+
+    /// Bar origin & width after accounting for optional floating margins.
+    #[must_use]
+    pub fn bar_geometry(&self, position: PanelPosition, bar_height: u16, floating: bool) -> (i32, i32, u16) {
+        if floating && self.width > 200 {
+            let x = self.x + FLOATING_MARGIN_X;
+            let w = self.width.saturating_sub((FLOATING_MARGIN_X * 2) as u16);
+            let y = match position {
+                PanelPosition::Top => self.y + FLOATING_MARGIN_Y,
+                PanelPosition::Bottom => {
+                    self.y + i32::from(self.height) - i32::from(bar_height) - FLOATING_MARGIN_Y
+                }
+            };
+            (x, y, w)
+        } else {
+            let y = match position {
+                PanelPosition::Top => self.y,
+                PanelPosition::Bottom => self.y + i32::from(self.height) - i32::from(bar_height),
+            };
+            (self.x, y, self.width)
+        }
+    }
 }
 
-/// Live tracked top-level client window.
+/// Live tracked top-level client window (icons shared via `Arc` — zero per-frame cloning).
 #[derive(Debug, Clone)]
 pub struct ManagedWindow {
     pub id: Window,
@@ -47,8 +76,11 @@ pub struct ManagedWindow {
     pub active: bool,
     pub minimized: bool,
     pub maximized: bool,
+    pub above: bool,
     pub urgent: bool,
-    pub icon: Option<RgbaIcon>,
+    pub center_x: i32,
+    pub center_y: i32,
+    pub icon: Option<Arc<RgbaIcon>>,
 }
 
 impl ManagedWindow {
@@ -75,7 +107,7 @@ pub struct DesktopState {
     pub current_workspace: u32,
     pub workspace_names: Vec<String>,
     watched_windows: HashSet<Window>,
-    icon_cache: HashMap<Window, Option<RgbaIcon>>,
+    icon_cache: HashMap<Window, Option<Arc<RgbaIcon>>>,
 }
 
 impl DesktopState {
@@ -88,18 +120,31 @@ impl DesktopState {
         }
     }
 
-    /// Return windows visible in the taskbar according to `all_workspaces`.
+    /// Return windows visible in the taskbar for a given monitor & workspace setting.
     #[must_use]
-    pub fn visible_windows(&self, all_workspaces: bool) -> Vec<&ManagedWindow> {
+    pub fn visible_windows_for(
+        &self,
+        all_workspaces: bool,
+        monitor_filter: Option<&MonitorGeometry>,
+    ) -> Vec<&ManagedWindow> {
         self.windows
             .iter()
             .filter(|w| {
-                all_workspaces
+                let ws_ok = all_workspaces
                     || w.desktop < 0
                     || w.desktop as u32 == self.current_workspace
-                    || self.workspace_count <= 1
+                    || self.workspace_count <= 1;
+                let mon_ok = monitor_filter
+                    .is_none_or(|m| m.contains_point(w.center_x, w.center_y));
+                ws_ok && mon_ok
             })
             .collect()
+    }
+
+    /// Convenience wrapper for single-monitor callers/tests.
+    #[must_use]
+    pub fn visible_windows(&self, all_workspaces: bool) -> Vec<&ManagedWindow> {
+        self.visible_windows_for(all_workspaces, None)
     }
 
     #[must_use]
@@ -133,13 +178,13 @@ impl DesktopState {
         &mut self,
         conn: &C,
         root: Window,
-        panel_window: Window,
+        ignored_windows: &HashSet<Window>,
         atoms: &Atoms,
         load_icons: bool,
     ) {
         self.refresh_workspaces(conn, root, atoms);
         self.refresh_active_window(conn, root, atoms);
-        self.refresh_clients(conn, root, panel_window, atoms, load_icons);
+        self.refresh_clients(conn, root, ignored_windows, atoms, load_icons);
     }
 
     pub fn refresh_workspaces<C: Connection>(&mut self, conn: &C, root: Window, atoms: &Atoms) {
@@ -171,7 +216,7 @@ impl DesktopState {
         &mut self,
         conn: &C,
         root: Window,
-        panel_window: Window,
+        ignored_windows: &HashSet<Window>,
         atoms: &Atoms,
         load_icons: bool,
     ) {
@@ -182,28 +227,37 @@ impl DesktopState {
 
         let mut next = Vec::with_capacity(ids.len());
         for wid in ids {
-            if wid == panel_window || wid == root {
+            if wid == root || ignored_windows.contains(&wid) {
                 continue;
             }
             if !self.watched_windows.contains(&wid) {
                 let _ = conn.change_window_attributes(
                     wid,
                     &x11rb::protocol::xproto::ChangeWindowAttributesAux::new()
-                        .event_mask(EventMask::PROPERTY_CHANGE),
+                        .event_mask(EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY),
                 );
                 self.watched_windows.insert(wid);
             }
-            if let Some(win) = self.inspect_window(conn, wid, atoms, load_icons) {
+            if let Some(win) = Self::read_window(
+                conn,
+                root,
+                wid,
+                atoms,
+                self.active_window,
+                load_icons,
+                &mut self.icon_cache,
+            ) {
                 next.push(win);
             }
         }
         self.windows = next;
     }
 
-    /// Update a single client window when it emits a `PropertyNotify` (e.g. title or icon changed).
+    /// Update a single client window when it emits `PropertyNotify` or `ConfigureNotify`.
     pub fn refresh_single_window<C: Connection>(
         &mut self,
         conn: &C,
+        root: Window,
         wid: Window,
         atoms: &Atoms,
         changed_atom: u32,
@@ -215,6 +269,7 @@ impl DesktopState {
         if let Some(slot) = self.windows.iter_mut().find(|w| w.id == wid) {
             if let Some(updated) = Self::read_window(
                 conn,
+                root,
                 wid,
                 atoms,
                 self.active_window,
@@ -228,32 +283,15 @@ impl DesktopState {
         false
     }
 
-    fn inspect_window<C: Connection>(
-        &mut self,
-        conn: &C,
-        wid: Window,
-        atoms: &Atoms,
-        load_icons: bool,
-    ) -> Option<ManagedWindow> {
-        Self::read_window(
-            conn,
-            wid,
-            atoms,
-            self.active_window,
-            load_icons,
-            &mut self.icon_cache,
-        )
-    }
-
     fn read_window<C: Connection>(
         conn: &C,
+        root: Window,
         wid: Window,
         atoms: &Atoms,
         active_window: Option<Window>,
         load_icons: bool,
-        icon_cache: &mut HashMap<Window, Option<RgbaIcon>>,
+        icon_cache: &mut HashMap<Window, Option<Arc<RgbaIcon>>>,
     ) -> Option<ManagedWindow> {
-        // Filter out non-taskbar window types (docks, desktop wallpaper, tooltips, splashes)
         let wtypes = get_atom_list_prop(conn, wid, atoms.net_wm_window_type);
         if wtypes.iter().any(|&a| {
             a == atoms.net_wm_window_type_dock
@@ -272,6 +310,7 @@ impl DesktopState {
         }
         let minimized = states.contains(&atoms.net_wm_state_hidden);
         let urgent = states.contains(&atoms.net_wm_state_demands_attention);
+        let above = states.contains(&atoms.net_wm_state_above);
         let maximized = states.contains(&atoms.net_wm_state_maximized_horz)
             && states.contains(&atoms.net_wm_state_maximized_vert);
 
@@ -291,6 +330,8 @@ impl DesktopState {
             .map(|d| if d == 0xFFFF_FFFF { -1 } else { d as i32 })
             .unwrap_or(0);
 
+        let (center_x, center_y) = window_center(conn, root, wid);
+
         let icon = if load_icons {
             icon_cache
                 .entry(wid)
@@ -308,10 +349,30 @@ impl DesktopState {
             active: Some(wid) == active_window,
             minimized,
             maximized,
+            above,
             urgent,
+            center_x,
+            center_y,
             icon,
         })
     }
+}
+
+fn window_center<C: Connection>(conn: &C, root: Window, wid: Window) -> (i32, i32) {
+    let Ok(geom) = conn.get_geometry(wid).map(|c| c.reply()) else {
+        return (0, 0);
+    };
+    let Ok(g) = geom else {
+        return (0, 0);
+    };
+    let (rx, ry) = conn
+        .translate_coordinates(wid, root, 0, 0)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map_or((i32::from(g.x), i32::from(g.y)), |r| {
+            (i32::from(r.dst_x), i32::from(r.dst_y))
+        });
+    (rx + i32::from(g.width) / 2, ry + i32::from(g.height) / 2)
 }
 
 /// Discover monitors via RandR, falling back cleanly to the X11 root screen dimensions.
@@ -379,27 +440,32 @@ pub fn discover_monitors<C: Connection>(
         out[0].primary = true;
     }
 
+    // Sort primary monitor first so monitor 0 always owns the primary XEmbed tray
+    out.sort_by_key(|m| (!m.primary, m.x, m.y));
     out
 }
 
-/// Select the target monitor according to `panel.monitor` (`primary`, monitor name, or numeric index).
+/// Select target monitor(s) according to `panel.monitor` (`primary`, `all`, name, or index).
 #[must_use]
-pub fn pick_monitor(monitors: &[MonitorGeometry], selector: &str) -> MonitorGeometry {
+pub fn pick_monitors(monitors: &[MonitorGeometry], selector: &str) -> Vec<MonitorGeometry> {
     let sel = selector.trim();
+    if sel.eq_ignore_ascii_case("all") {
+        return monitors.to_vec();
+    }
     if sel.eq_ignore_ascii_case("primary") || sel.is_empty() {
         if let Some(m) = monitors.iter().find(|m| m.primary) {
-            return m.clone();
+            return vec![m.clone()];
         }
     }
     if let Ok(idx) = sel.parse::<usize>() {
         if let Some(m) = monitors.get(idx) {
-            return m.clone();
+            return vec![m.clone()];
         }
     }
     if let Some(m) = monitors.iter().find(|m| m.name.eq_ignore_ascii_case(sel)) {
-        return m.clone();
+        return vec![m.clone()];
     }
-    monitors[0].clone()
+    vec![monitors[0].clone()]
 }
 
 /// Apply all EWMH dock properties, Motif borderless hints, geometry, and `_NET_WM_STRUT_PARTIAL`.
@@ -410,13 +476,11 @@ pub fn configure_dock_window<C: Connection>(
     mon: &MonitorGeometry,
     position: PanelPosition,
     bar_height: u16,
+    floating: bool,
 ) -> Result<()> {
-    let bar_y = match position {
-        PanelPosition::Top => mon.y,
-        PanelPosition::Bottom => mon.y + i32::from(mon.height) - i32::from(bar_height),
-    };
+    let (bar_x, bar_y, bar_w) = mon.bar_geometry(position, bar_height, floating);
+    let extra_margin = if floating { FLOATING_MARGIN_Y as u32 } else { 0 };
 
-    // Window name & class
     conn.change_property8(
         PropMode::REPLACE,
         win,
@@ -439,7 +503,6 @@ pub fn configure_dock_window<C: Connection>(
         b"smooth-panel\0SmoothPanel\0",
     )?;
 
-    // Borderless Motif hints (flags=2, decorations=0)
     conn.change_property32(
         PropMode::REPLACE,
         win,
@@ -448,7 +511,6 @@ pub fn configure_dock_window<C: Connection>(
         &[2, 0, 0, 0, 0],
     )?;
 
-    // EWMH DOCK window type
     conn.change_property32(
         PropMode::REPLACE,
         win,
@@ -457,7 +519,6 @@ pub fn configure_dock_window<C: Connection>(
         &[atoms.net_wm_window_type_dock],
     )?;
 
-    // Sticky, Above, Skip Taskbar, Skip Pager
     conn.change_property32(
         PropMode::REPLACE,
         win,
@@ -471,7 +532,6 @@ pub fn configure_dock_window<C: Connection>(
         ],
     )?;
 
-    // Visible on all virtual desktops
     conn.change_property32(
         PropMode::REPLACE,
         win,
@@ -480,22 +540,20 @@ pub fn configure_dock_window<C: Connection>(
         &[0xFFFF_FFFF],
     )?;
 
-    // Move & resize dock window
     conn.configure_window(
         win,
         &ConfigureWindowAux::new()
-            .x(mon.x)
+            .x(bar_x)
             .y(bar_y)
-            .width(u32::from(mon.width))
+            .width(u32::from(bar_w))
             .height(u32::from(bar_height)),
     )?;
 
-    // Reserve exact screen edge via _NET_WM_STRUT_PARTIAL and legacy _NET_WM_STRUT
     let start_x = mon.x.max(0) as u32;
     let end_x = (mon.x + i32::from(mon.width)).saturating_sub(1).max(0) as u32;
     let (top_strut, bottom_strut, partial) = match position {
         PanelPosition::Top => {
-            let reserve = (mon.y.max(0) as u32) + u32::from(bar_height);
+            let reserve = (mon.y.max(0) as u32) + u32::from(bar_height) + extra_margin;
             (
                 reserve,
                 0u32,
@@ -506,7 +564,7 @@ pub fn configure_dock_window<C: Connection>(
             let below = i32::from(mon.screen_height)
                 .saturating_sub(mon.y + i32::from(mon.height))
                 .max(0) as u32;
-            let reserve = below + u32::from(bar_height);
+            let reserve = below + u32::from(bar_height) + extra_margin;
             (
                 0u32,
                 reserve,
@@ -550,7 +608,6 @@ pub fn minimize_window<C: Connection>(
     atoms: &Atoms,
     win: Window,
 ) -> Result<()> {
-    // ICCCM IconicState = 3
     send_client_message(conn, root, win, atoms.wm_change_state, [3, 0, 0, 0, 0])
 }
 
@@ -560,7 +617,6 @@ pub fn toggle_maximize_window<C: Connection>(
     atoms: &Atoms,
     win: Window,
 ) -> Result<()> {
-    // _NET_WM_STATE_TOGGLE = 2
     send_client_message(
         conn,
         root,
@@ -573,6 +629,21 @@ pub fn toggle_maximize_window<C: Connection>(
             2,
             0,
         ],
+    )
+}
+
+pub fn toggle_above_window<C: Connection>(
+    conn: &C,
+    root: Window,
+    atoms: &Atoms,
+    win: Window,
+) -> Result<()> {
+    send_client_message(
+        conn,
+        root,
+        win,
+        atoms.net_wm_state,
+        [2, atoms.net_wm_state_above, 0, 2, 0],
     )
 }
 
@@ -727,15 +798,14 @@ fn get_wm_class<C: Connection>(conn: &C, win: Window) -> Option<String> {
         .split(|&b| b == 0)
         .filter(|p| !p.is_empty())
         .collect();
-    // Second string is the capitalized application class name (e.g. "Firefox")
     parts
         .get(1)
         .or_else(|| parts.first())
         .map(|s| String::from_utf8_lossy(s).to_string())
 }
 
-/// Decode the best-sized icon (nearest 20x20) from `_NET_WM_ICON` (array of `[w, h, argb...]`).
-fn read_net_wm_icon<C: Connection>(conn: &C, win: Window, prop: u32) -> Option<RgbaIcon> {
+/// Decode the best-sized icon from `_NET_WM_ICON` and downsample immediately to `<= 24x24` `Arc`.
+fn read_net_wm_icon<C: Connection>(conn: &C, win: Window, prop: u32) -> Option<Arc<RgbaIcon>> {
     let reply = conn
         .get_property(false, win, prop, AtomEnum::CARDINAL, 0, 128 * 1024)
         .ok()?
@@ -747,7 +817,7 @@ fn read_net_wm_icon<C: Connection>(conn: &C, win: Window, prop: u32) -> Option<R
     }
 
     let mut idx = 0usize;
-    let mut best: Option<(u32, u32, usize, u32)> = None; // (w, h, pixel_start, score)
+    let mut best: Option<(u32, u32, usize, u32)> = None;
     while idx + 2 <= data.len() {
         let w = data[idx];
         let h = data[idx + 1];
@@ -756,7 +826,7 @@ fn read_net_wm_icon<C: Connection>(conn: &C, win: Window, prop: u32) -> Option<R
         if w == 0 || h == 0 || w > 256 || h > 256 || idx + pixels > data.len() {
             break;
         }
-        let score = w.abs_diff(20) + h.abs_diff(20);
+        let score = w.abs_diff(24) + h.abs_diff(24);
         if best.is_none_or(|b| score < b.3) {
             best = Some((w, h, idx, score));
         }
@@ -776,9 +846,5 @@ fn read_net_wm_icon<C: Connection>(conn: &C, win: Window, prop: u32) -> Option<R
         premul_rgba.push(a as u8);
     }
 
-    Some(RgbaIcon {
-        width: w,
-        height: h,
-        premul_rgba,
-    })
+    RgbaIcon::from_premul_downsampled(w, h, premul_rgba, 24).map(Arc::new)
 }

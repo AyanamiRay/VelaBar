@@ -119,6 +119,111 @@ pub fn discover_apps() -> Vec<DesktopApp> {
     discover_apps_in(&dirs, locale.as_deref())
 }
 
+/// Fast modification-time fingerprint of all XDG application directories.
+/// Lets the panel skip expensive `.desktop` rescans unless an app was installed/removed.
+#[must_use]
+pub fn application_dirs_mtime_signature() -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    use std::time::UNIX_EPOCH;
+
+    let mut hasher = DefaultHasher::new();
+    for dir in application_dirs() {
+        dir.hash(&mut hasher);
+        if let Ok(meta) = std::fs::metadata(&dir) {
+            if let Ok(mtime) = meta.modified() {
+                if let Ok(dur) = mtime.duration_since(UNIX_EPOCH) {
+                    dur.as_secs().hash(&mut hasher);
+                    dur.subsec_nanos().hash(&mut hasher);
+                }
+            }
+        }
+    }
+    hasher.finish()
+}
+
+/// Non-blocking background `.desktop` app catalog watcher.
+/// Checks directory mtimes every 10s (microseconds) and rescans off the UI thread ONLY on change.
+pub struct AppCatalogWorker {
+    latest: std::sync::Arc<std::sync::Mutex<std::sync::Arc<Vec<DesktopApp>>>>,
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    tx: std::sync::mpsc::Sender<bool>,
+}
+
+impl AppCatalogWorker {
+    #[must_use]
+    pub fn start() -> Self {
+        let initial = std::sync::Arc::new(discover_apps());
+        let initial_sig = application_dirs_mtime_signature();
+        let latest = std::sync::Arc::new(std::sync::Mutex::new(initial));
+        let generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel::<bool>();
+
+        let latest_bg = std::sync::Arc::clone(&latest);
+        let gen_bg = std::sync::Arc::clone(&generation);
+        let stop_bg = std::sync::Arc::clone(&stop);
+
+        let _ = std::thread::Builder::new()
+            .name("sp-apps".into())
+            .spawn(move || {
+                let mut sig = initial_sig;
+                while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                    let forced = match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                        Ok(true) => true,
+                        Ok(false) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
+                    };
+                    let next_sig = application_dirs_mtime_signature();
+                    if forced || next_sig != sig {
+                        sig = next_sig;
+                        let apps = std::sync::Arc::new(discover_apps());
+                        if let Ok(mut guard) = latest_bg.lock() {
+                            *guard = apps;
+                            gen_bg.fetch_add(1, std::sync::atomic::Ordering::Release);
+                        }
+                    }
+                }
+            });
+
+        Self {
+            latest,
+            generation,
+            stop,
+            tx,
+        }
+    }
+
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn apps(&self) -> std::sync::Arc<Vec<DesktopApp>> {
+        self.latest
+            .lock()
+            .map(|g| std::sync::Arc::clone(&g))
+            .unwrap_or_else(|_| std::sync::Arc::new(Vec::new()))
+    }
+
+    pub fn force_refresh(&self) {
+        let _ = self.tx.send(true);
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = self.tx.send(false);
+    }
+}
+
+impl Drop for AppCatalogWorker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// Pure discovery over explicit directories (testable without scanning `/usr`).
 #[must_use]
 pub fn discover_apps_in(dirs: &[PathBuf], locale: Option<&str>) -> Vec<DesktopApp> {

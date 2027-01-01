@@ -45,8 +45,9 @@ pub struct Atoms {
     pub wm_change_state: Atom,
     pub motif_wm_hints: Atom,
 
-    // XEmbed System Tray
+    // XEmbed System Tray & Compositor
     pub manager: Atom,
+    pub net_wm_cm_s: Atom,
     pub net_system_tray_s: Atom,
     pub net_system_tray_opcode: Atom,
     pub net_system_tray_orientation: Atom,
@@ -58,6 +59,7 @@ pub struct Atoms {
 impl Atoms {
     pub fn intern<C: Connection>(conn: &C, screen_num: usize) -> Result<Self> {
         let tray_sel_name = format!("_NET_SYSTEM_TRAY_S{screen_num}");
+        let cm_sel_name = format!("_NET_WM_CM_S{screen_num}");
 
         // Pipeline all intern_atom requests before reading replies (single round-trip!).
         let c_utf8 = conn.intern_atom(false, b"UTF8_STRING")?;
@@ -97,6 +99,7 @@ impl Atoms {
         let c_motif = conn.intern_atom(false, b"_MOTIF_WM_HINTS")?;
 
         let c_manager = conn.intern_atom(false, b"MANAGER")?;
+        let c_cm_s = conn.intern_atom(false, cm_sel_name.as_bytes())?;
         let c_tray_s = conn.intern_atom(false, tray_sel_name.as_bytes())?;
         let c_tray_op = conn.intern_atom(false, b"_NET_SYSTEM_TRAY_OPCODE")?;
         let c_tray_ori = conn.intern_atom(false, b"_NET_SYSTEM_TRAY_ORIENTATION")?;
@@ -142,6 +145,7 @@ impl Atoms {
             motif_wm_hints: c_motif.reply()?.atom,
 
             manager: c_manager.reply()?.atom,
+            net_wm_cm_s: c_cm_s.reply()?.atom,
             net_system_tray_s: c_tray_s.reply()?.atom,
             net_system_tray_opcode: c_tray_op.reply()?.atom,
             net_system_tray_orientation: c_tray_ori.reply()?.atom,

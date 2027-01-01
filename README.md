@@ -27,8 +27,18 @@
 - **固定快捷应用**：支持 `sp pin add/rm/ls` 实时固定常用程序到任务栏左侧。
 - **工作区切换器**：实时显示工作区数量、当前高亮、各工作区窗口指示，支持点击与滚轮切换。
 - **窗口列表（Taskbar）**：显示窗口图标（`_NET_WM_ICON`）与标题（完整支持中文 CJK 字体渲染），左键聚焦/最小化，中键关闭，右键打开窗口操作菜单（聚焦、最小化/恢复、最大化、移至下一工作区、关闭）。
-- **系统托盘与内置状态模块**：
-  - XEmbed 系统托盘（`_NET_SYSTEM_TRAY_S0`），兼容 `nm-applet`、`fcitx5`、`flameshot`、`blueman`、`vlc`、`telegram` 等。
+- **丝滑交互与动画体验（v0.2.0）**：
+  - **60fps 缓动动画**：任务栏按钮悬停柔和过渡、弹窗滑入展开（预渲染防首帧黑闪）、Apps 启动器亚像素平滑滚动 + 滚动条、以及点击窗口外自动收起弹出层。
+  - **丝滑悬停预览气泡（Hover Tooltip）**：200ms 防抖弹出，鼠标在图标间横向滑动时无缝插值平滑跟随，展示完整窗口标题、CPU/RAM 精确 GiB、网卡名、音量与电量详情。
+  - **合成器感知 32-bit ARGB 透明圆角**：自动检测 `picom` / `metacity` / `compiz` 合成器，支持 `panel.opacity` 半透明与 `panel.floating` 悬浮圆角 Dock 风格；无合成器时自动无缝回退 24-bit 实色。
+  - **多屏独立任务栏**：设置 `panel.monitor all` 自动为每块 RandR 显示器独立生成任务栏，可选 `panel.monitor_windows_only true` 按屏过滤窗口。
+  - **空白处右键快捷菜单**：右键点击任务栏空白区域可直接切换顶部/底部、轮换主题、开启悬浮 Dock、刷新应用目录。
+- **极致省电与防内存泄漏设计**：
+  - Linux 原生 `poll(2)` 事件驱动主循环（空闲时 ≤1 次/秒唤醒，输入延迟 <0.5ms）。
+  - 后台独立线程采样系统监控、音频音量与按目录 `mtime` 增量刷新的应用索引，主 UI 线程零阻塞。
+  - 图标解码即下采样至 ≤32×32 并采用有界 LRU + `Arc` 共享，持久化复用 `Pixmap` 与 X11 Blit 缓冲，定期整理 `SwashCache`，长期运行内存曲线平直。
+- **双协议系统托盘与内置状态模块**：
+  - 同时原生支持 **D-Bus StatusNotifierItem (SNI / AppIndicator)** 与 **X11 XEmbed (`_NET_SYSTEM_TRAY_S0`)**，通吃新版 Clash Verge、Nextcloud、Telegram、Discord、Fcitx5、nm-applet、Flameshot 等。
   - CPU / 内存实时占用条（直读 `/proc`，零重型守护进程）。
   - 网络状态（Wi-Fi / 有线 / 离线）。
   - 音量控制（兼容 PipeWire `wpctl` / PulseAudio `pactl` / ALSA `amixer`，左键静音，滚轮调音量）。
@@ -45,8 +55,8 @@
 从 [Releases](https://github.com/AyanamiRay/gnome-smooth-panel/releases/latest) 下载带版本号的 `.deb` 包：
 
 ```bash
-curl -fLO https://github.com/AyanamiRay/gnome-smooth-panel/releases/download/v0.1.0/smooth-panel_0.1.0_amd64.deb
-sudo apt install ./smooth-panel_0.1.0_amd64.deb
+curl -fLO https://github.com/AyanamiRay/gnome-smooth-panel/releases/download/v0.2.0/smooth-panel_0.2.0_amd64.deb
+sudo apt install ./smooth-panel_0.2.0_amd64.deb
 
 # 安装完成后以普通用户身份启用：
 sp gnome replace
@@ -82,7 +92,7 @@ cd gnome-smooth-panel
 
 ```bash
 bash scripts/build-deb.sh
-sudo apt install ./dist/smooth-panel_0.1.0_amd64.deb
+sudo apt install ./dist/smooth-panel_0.2.0_amd64.deb
 ```
 
 ---
@@ -120,6 +130,9 @@ sp settings list                   # 查看所有配置项及来源 [env]/[file]
 sp settings set panel.position top # 立刻将任务栏切到屏幕顶部（top / bottom）
 sp settings set panel.height 40    # 调整高度（24..=64）
 sp settings set panel.theme nord   # 切换主题：smooth-dark / smooth-light / nord / catppuccin / debian-slate
+sp settings set panel.floating true # 切换悬浮圆角 Dock 风格
+sp settings set panel.opacity 92   # 合成器下调整透明度（50..=100）
+sp settings set panel.monitor all  # 多显示器下每块屏独立显示任务栏
 sp settings explain panel.position # 查看说明、允许值、环境变量名和热重载支持
 sp settings unset panel.height     # 恢复默认值
 
