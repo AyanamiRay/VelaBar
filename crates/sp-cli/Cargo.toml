@@ -1,0 +1,31 @@
+[package]
+name = "sp-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Unified CLI (`smooth-panel` / `sp`) for managing the Debian taskbar, daemon supervision, settings, autostart, and gnome-panel replacement"
+
+[[bin]]
+name = "smooth-panel"
+path = "src/main.rs"
+
+[dependencies]
+anstream.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+ctrlc.workspace = true
+indicatif.workspace = true
+owo-colors.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sp-core.workspace = true
+sp-panel.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

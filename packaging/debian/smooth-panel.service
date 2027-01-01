@@ -1,0 +1,18 @@
+[Unit]
+Description=Smooth Panel — Rust Debian taskbar manage
+Documentation=https://github.com/AyanamiRay/gnome-smooth-panel
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=120
+StartLimitBurst=10
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/smooth-panel up --foreground --wait-display
+WorkingDirectory=%h
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=6s
+
+[Install]
+WantedBy=graphical-session.target

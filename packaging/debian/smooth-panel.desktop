@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Smooth Panel
+Name[zh_CN]=Smooth 任务栏
+Comment=Fast, bug-free Rust taskbar manager replacing gnome-panel
+Comment[zh_CN]=用 Rust 编写的高稳定 Debian 任务栏管理器（替代 gnome-panel）
+Exec=/usr/bin/smooth-panel up --wait-display
+TryExec=/usr/bin/smooth-panel
+Icon=smooth-panel
+Terminal=false
+Categories=System;Utility;DesktopSettings;
+StartupNotify=false
+X-GNOME-Autostart-Phase=Panel
+X-MATE-Autostart-Phase=Panel
