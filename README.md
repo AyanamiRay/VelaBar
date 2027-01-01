@@ -40,7 +40,26 @@
 
 ## 极简安装（Debian）
 
-### 方式一：一键脚本安装（推荐，支持源码直接编译）
+### 方式一：直接下载 Release 的 Debian `.deb` 安装包（最省事）
+
+从 [Releases](https://github.com/AyanamiRay/gnome-smooth-panel/releases/latest) 下载带版本号的 `.deb` 包：
+
+```bash
+curl -fLO https://github.com/AyanamiRay/gnome-smooth-panel/releases/download/v0.1.0/smooth-panel_0.1.0_amd64.deb
+sudo apt install ./smooth-panel_0.1.0_amd64.deb
+
+# 安装完成后以普通用户身份启用：
+sp gnome replace
+sp doctor
+```
+
+或直接一行脚本下载最新预编译版：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/AyanamiRay/gnome-smooth-panel/main/install.sh | sh -s -- --release --replace-gnome
+```
+
+### 方式二：源码一键脚本安装
 
 ```bash
 git clone https://github.com/AyanamiRay/gnome-smooth-panel.git
@@ -59,15 +78,11 @@ cd gnome-smooth-panel
 ./install.sh --autostart
 ```
 
-### 方式二：构建并安装 Debian `.deb` 安装包
+### 方式三：本地自行构建 Debian `.deb` 安装包
 
 ```bash
 bash scripts/build-deb.sh
 sudo apt install ./dist/smooth-panel_0.1.0_amd64.deb
-
-# 安装完成后以普通用户身份启用：
-sp gnome replace
-sp doctor
 ```
 
 ---

@@ -1,0 +1,121 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-deb:
+    name: Build & Publish Debian Package (amd64)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Resolve release version & tag
+        id: meta
+        shell: bash
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          CARGO_VER="$(awk -F'"' '/^version *=/{print $2; exit}' Cargo.toml)"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "cargo_version=${CARGO_VER}" >> "${GITHUB_OUTPUT}"
+          echo "Publishing tag=${TAG} (version=${VERSION}, Cargo.toml=${CARGO_VER})"
+          if [ "${VERSION}" != "${CARGO_VER}" ]; then
+            echo "::warning::Tag version (${VERSION}) differs from Cargo.toml (${CARGO_VER}); using Cargo.toml version for .deb metadata"
+          fi
+
+      - name: Run unit tests & clippy
+        run: |
+          cargo test --workspace
+          cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run headless Xvfb end-to-end verification
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb fonts-dejavu-core
+          cargo build --bin smooth-panel
+          bash scripts/verify-xvfb.sh target/debug/smooth-panel target/xvfb-verify
+
+      - name: Build versioned Debian .deb package & release tarball
+        run: |
+          bash scripts/build-deb.sh
+          VERSION="$(awk -F'"' '/^version *=/{print $2; exit}' Cargo.toml)"
+          tar -C target/release -czf "dist/smooth-panel-linux-x86_64.tar.gz" smooth-panel
+          cp "dist/smooth-panel-linux-x86_64.tar.gz" "dist/smooth-panel-${VERSION}-linux-x86_64.tar.gz"
+          (cd dist && sha256sum *.deb *.tar.gz > SHA256SUMS.txt)
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release with .deb & tarball assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          VERSION="$(awk -F'"' '/^version *=/{print $2; exit}' Cargo.toml)"
+          DEB_FILE="dist/smooth-panel_${VERSION}_amd64.deb"
+          NOTES_FILE="$(mktemp)"
+          cat > "${NOTES_FILE}" <<EOF
+          ## smooth-panel ${TAG}
+
+          Fast, bug-free pure-Rust taskbar manager for Debian replacing \`gnome-panel\` (inspired by \`SmooAI/smooth\`).
+          Built on Ubuntu 22.04 (glibc 2.35) for broad compatibility across Debian 12 Bookworm, Debian 13 Trixie, and Ubuntu 22.04/24.04 — zero GTK/Wnck/XCB C library dependencies.
+
+          ### Debian 一键安装 (.deb)
+
+          \`\`\`bash
+          curl -fLO "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/smooth-panel_${VERSION}_amd64.deb"
+          sudo apt install "./smooth-panel_${VERSION}_amd64.deb"
+
+          # 安装完成后以普通用户身份启用（可随时 sp gnome restore 还原）:
+          sp gnome replace
+          sp doctor
+          \`\`\`
+
+          ### 或使用一键脚本安装
+
+          \`\`\`bash
+          curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/install.sh" | sh -s -- --release --replace-gnome
+          \`\`\`
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              "${DEB_FILE}" \
+              "dist/smooth-panel-linux-x86_64.tar.gz" \
+              "dist/smooth-panel-${VERSION}-linux-x86_64.tar.gz" \
+              "dist/SHA256SUMS.txt" \
+              --clobber
+          else
+            gh release create "${TAG}" \
+              "${DEB_FILE}" \
+              "dist/smooth-panel-linux-x86_64.tar.gz" \
+              "dist/smooth-panel-${VERSION}-linux-x86_64.tar.gz" \
+              "dist/SHA256SUMS.txt" \
+              --title "smooth-panel ${TAG}" \
+              --notes-file "${NOTES_FILE}"
+          fi
