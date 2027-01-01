@@ -38,6 +38,9 @@ pub const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         "Configuration & daily control",
         &[
             ("settings", "typed TOML settings with instant hot-reload (list/show/set/unset/explain)"),
+            ("tui", "interactive terminal configurator with real-time taskbar preview"),
+            ("theme", "list, activate, or export custom TOML color themes"),
+            ("widget", "add, list, or remove custom shell-command taskbar widgets"),
             ("pin", "pin or unpin quick-launch applications on the taskbar"),
             ("launcher", "toggle the interactive App Launcher popup (bind to Super key)"),
             ("windows", "list open X11 windows tracked by the taskbar"),
@@ -56,11 +59,29 @@ const EXAMPLES: &[(&str, &[&str])] = &[
     (
         "",
         &[
-            "sp gnome replace                    # safely disable gnome-panel & start smooth-panel",
-            "sp service install                  # enable bug-free boot autostart on Debian",
-            "sp settings set panel.position top  # move taskbar to top edge immediately",
-            "sp settings set panel.theme nord    # switch theme live without restart",
-            "sp doctor --fix                     # verify display, autostart, and fix conflicts",
+            "sp gnome replace                      # safely disable gnome-panel & start smooth-panel",
+            "sp service install                    # enable bug-free boot autostart on Debian",
+            "sp tui                                # open interactive live-preview configurator",
+            "sp theme export my-theme              # scaffold a custom TOML theme",
+            "sp widget add gpu \"echo 42C\" --prefix \"GPU \"",
+            "sp settings set panel.autohide intellihide",
+            "sp doctor --fix                       # verify display, autostart, and fix conflicts",
+        ],
+    ),
+    (
+        "theme",
+        &[
+            "sp theme list",
+            "sp theme use catppuccin",
+            "sp theme export tokyo-night --from smooth-dark",
+        ],
+    ),
+    (
+        "widget",
+        &[
+            "sp widget list",
+            "sp widget add weather \"curl -s 'wttr.in?format=%t'\" --interval 600",
+            "sp widget rm weather",
         ],
     ),
     (

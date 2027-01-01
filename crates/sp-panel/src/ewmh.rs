@@ -21,7 +21,7 @@ use crate::icon_cache::RgbaIcon;
 pub const FLOATING_MARGIN_X: i32 = 8;
 pub const FLOATING_MARGIN_Y: i32 = 5;
 
-/// Resolved physical monitor geometry in root screen coordinates.
+/// Resolved physical monitor geometry and refresh rate in root screen coordinates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorGeometry {
     pub name: String,
@@ -32,6 +32,7 @@ pub struct MonitorGeometry {
     pub screen_width: u16,
     pub screen_height: u16,
     pub primary: bool,
+    pub refresh_hz: u32,
 }
 
 impl MonitorGeometry {
@@ -78,6 +79,10 @@ pub struct ManagedWindow {
     pub maximized: bool,
     pub above: bool,
     pub urgent: bool,
+    pub x: i32,
+    pub y: i32,
+    pub width: u16,
+    pub height: u16,
     pub center_x: i32,
     pub center_y: i32,
     pub icon: Option<Arc<RgbaIcon>>,
@@ -145,6 +150,39 @@ impl DesktopState {
     #[must_use]
     pub fn visible_windows(&self, all_workspaces: bool) -> Vec<&ManagedWindow> {
         self.visible_windows_for(all_workspaces, None)
+    }
+
+    /// True if any non-minimized window on the current workspace overlaps `(bx, by, bw, bh)`
+    /// (used by IntelliHide auto-hide mode).
+    #[must_use]
+    pub fn window_overlaps_rect(
+        &self,
+        bx: i32,
+        by: i32,
+        bw: i32,
+        bh: i32,
+        all_workspaces: bool,
+    ) -> bool {
+        let bx2 = bx + bw;
+        let by2 = by + bh;
+        self.windows.iter().any(|w| {
+            if w.minimized {
+                return false;
+            }
+            let ws_ok = all_workspaces
+                || w.desktop < 0
+                || w.desktop as u32 == self.current_workspace
+                || self.workspace_count <= 1;
+            if !ws_ok {
+                return false;
+            }
+            if w.maximized {
+                return true;
+            }
+            let wx2 = w.x + i32::from(w.width);
+            let wy2 = w.y + i32::from(w.height);
+            w.width > 0 && w.height > 0 && w.x < bx2 && wx2 > bx && w.y < by2 && wy2 > by
+        })
     }
 
     #[must_use]
@@ -330,7 +368,9 @@ impl DesktopState {
             .map(|d| if d == 0xFFFF_FFFF { -1 } else { d as i32 })
             .unwrap_or(0);
 
-        let (center_x, center_y) = window_center(conn, root, wid);
+        let (wx, wy, ww, wh) = window_geometry(conn, root, wid);
+        let center_x = wx + i32::from(ww) / 2;
+        let center_y = wy + i32::from(wh) / 2;
 
         let icon = if load_icons {
             icon_cache
@@ -351,6 +391,10 @@ impl DesktopState {
             maximized,
             above,
             urgent,
+            x: wx,
+            y: wy,
+            width: ww,
+            height: wh,
             center_x,
             center_y,
             icon,
@@ -358,12 +402,12 @@ impl DesktopState {
     }
 }
 
-fn window_center<C: Connection>(conn: &C, root: Window, wid: Window) -> (i32, i32) {
+fn window_geometry<C: Connection>(conn: &C, root: Window, wid: Window) -> (i32, i32, u16, u16) {
     let Ok(geom) = conn.get_geometry(wid).map(|c| c.reply()) else {
-        return (0, 0);
+        return (0, 0, 0, 0);
     };
     let Ok(g) = geom else {
-        return (0, 0);
+        return (0, 0, 0, 0);
     };
     let (rx, ry) = conn
         .translate_coordinates(wid, root, 0, 0)
@@ -372,7 +416,37 @@ fn window_center<C: Connection>(conn: &C, root: Window, wid: Window) -> (i32, i3
         .map_or((i32::from(g.x), i32::from(g.y)), |r| {
             (i32::from(r.dst_x), i32::from(r.dst_y))
         });
-    (rx + i32::from(g.width) / 2, ry + i32::from(g.height) / 2)
+    (rx, ry, g.width, g.height)
+}
+
+/// Detect X11 HiDPI scale factor from root `RESOURCE_MANAGER` (`Xft.dpi`).
+/// Returns `1.0` on standard 96 DPI displays or if unset.
+#[must_use]
+pub fn detect_xft_scale<C: Connection>(conn: &C, root: Window) -> f32 {
+    let Some(raw) = get_string_prop(conn, root, AtomEnum::RESOURCE_MANAGER.into()) else {
+        return 1.0;
+    };
+    parse_xft_dpi_scale(&raw)
+}
+
+/// Parse `Xft.dpi: <num>` from an Xrdb `RESOURCE_MANAGER` string into a scale factor.
+#[must_use]
+pub fn parse_xft_dpi_scale(raw: &str) -> f32 {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some((k, v)) = trimmed.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("xft.dpi") {
+                if let Ok(dpi) = v.trim().parse::<f32>() {
+                    if (72.0..=480.0).contains(&dpi) {
+                        // Snap to 0.05 increments so e.g. 144 DPI -> 1.50
+                        let raw_scale = dpi / 96.0;
+                        return ((raw_scale * 20.0).round() / 20.0).clamp(1.0, 3.0);
+                    }
+                }
+            }
+        }
+    }
+    1.0
 }
 
 /// Discover monitors via RandR, falling back cleanly to the X11 root screen dimensions.
@@ -411,6 +485,19 @@ pub fn discover_monitors<C: Connection>(
                     continue;
                 }
                 let name = String::from_utf8_lossy(&info.name).to_string();
+                let refresh_hz = res
+                    .modes
+                    .iter()
+                    .find(|m| m.id == crtc.mode)
+                    .and_then(|m| {
+                        let denom = u32::from(m.htotal).saturating_mul(u32::from(m.vtotal));
+                        if denom > 0 && m.dot_clock > 0 {
+                            Some(((m.dot_clock as f64 / f64::from(denom)).round() as u32).clamp(30, 240))
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(60);
                 out.push(MonitorGeometry {
                     name,
                     x: i32::from(crtc.x),
@@ -420,6 +507,7 @@ pub fn discover_monitors<C: Connection>(
                     screen_width,
                     screen_height,
                     primary: Some(output) == primary_output,
+                    refresh_hz,
                 });
             }
         }
@@ -435,6 +523,7 @@ pub fn discover_monitors<C: Connection>(
             screen_width,
             screen_height,
             primary: true,
+            refresh_hz: 60,
         });
     } else if !out.iter().any(|m| m.primary) {
         out[0].primary = true;
@@ -469,6 +558,8 @@ pub fn pick_monitors(monitors: &[MonitorGeometry], selector: &str) -> Vec<Monito
 }
 
 /// Apply all EWMH dock properties, Motif borderless hints, geometry, and `_NET_WM_STRUT_PARTIAL`.
+/// When `autohide` is true, struts are cleared to 0 so windows can use the entire screen.
+#[allow(clippy::too_many_arguments)]
 pub fn configure_dock_window<C: Connection>(
     conn: &C,
     win: Window,
@@ -477,6 +568,7 @@ pub fn configure_dock_window<C: Connection>(
     position: PanelPosition,
     bar_height: u16,
     floating: bool,
+    autohide: bool,
 ) -> Result<()> {
     let (bar_x, bar_y, bar_w) = mon.bar_geometry(position, bar_height, floating);
     let extra_margin = if floating { FLOATING_MARGIN_Y as u32 } else { 0 };
@@ -549,27 +641,31 @@ pub fn configure_dock_window<C: Connection>(
             .height(u32::from(bar_height)),
     )?;
 
-    let start_x = mon.x.max(0) as u32;
-    let end_x = (mon.x + i32::from(mon.width)).saturating_sub(1).max(0) as u32;
-    let (top_strut, bottom_strut, partial) = match position {
-        PanelPosition::Top => {
-            let reserve = (mon.y.max(0) as u32) + u32::from(bar_height) + extra_margin;
-            (
-                reserve,
-                0u32,
-                [0, 0, reserve, 0, 0, 0, 0, 0, start_x, end_x, 0, 0],
-            )
-        }
-        PanelPosition::Bottom => {
-            let below = i32::from(mon.screen_height)
-                .saturating_sub(mon.y + i32::from(mon.height))
-                .max(0) as u32;
-            let reserve = below + u32::from(bar_height) + extra_margin;
-            (
-                0u32,
-                reserve,
-                [0, 0, 0, reserve, 0, 0, 0, 0, 0, 0, start_x, end_x],
-            )
+    let (top_strut, bottom_strut, partial) = if autohide {
+        (0u32, 0u32, [0u32; 12])
+    } else {
+        let start_x = mon.x.max(0) as u32;
+        let end_x = (mon.x + i32::from(mon.width)).saturating_sub(1).max(0) as u32;
+        match position {
+            PanelPosition::Top => {
+                let reserve = (mon.y.max(0) as u32) + u32::from(bar_height) + extra_margin;
+                (
+                    reserve,
+                    0u32,
+                    [0, 0, reserve, 0, 0, 0, 0, 0, start_x, end_x, 0, 0],
+                )
+            }
+            PanelPosition::Bottom => {
+                let below = i32::from(mon.screen_height)
+                    .saturating_sub(mon.y + i32::from(mon.height))
+                    .max(0) as u32;
+                let reserve = below + u32::from(bar_height) + extra_margin;
+                (
+                    0u32,
+                    reserve,
+                    [0, 0, 0, reserve, 0, 0, 0, 0, 0, 0, start_x, end_x],
+                )
+            }
         }
     };
 

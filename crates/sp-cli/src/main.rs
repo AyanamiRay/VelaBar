@@ -13,6 +13,9 @@ mod help;
 mod panel_cmd;
 mod service_cmd;
 mod settings_cmd;
+mod theme_cmd;
+mod tui_cmd;
+mod widget_cmd;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -27,6 +30,8 @@ use crate::gnome_cmd::GnomeCmd;
 use crate::panel_cmd::PinCmd;
 use crate::service_cmd::ServiceCmd;
 use crate::settings_cmd::SettingsCmd;
+use crate::theme_cmd::ThemeCmd;
+use crate::widget_cmd::WidgetCmd;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -97,6 +102,18 @@ pub enum Commands {
     Settings {
         #[command(subcommand)]
         cmd: SettingsCmd,
+    },
+    /// Interactive terminal configurator with live taskbar preview.
+    Tui,
+    /// List, switch, or export custom TOML color themes.
+    Theme {
+        #[command(subcommand)]
+        cmd: ThemeCmd,
+    },
+    /// Manage user-defined custom shell-command widgets (`widgets.toml`).
+    Widget {
+        #[command(subcommand)]
+        cmd: WidgetCmd,
     },
     /// Pin or unpin quick-launch applications on the taskbar.
     Pin {
@@ -205,6 +222,9 @@ fn dispatch(cli: Cli) -> Result<()> {
         Commands::Service { cmd } => service_cmd::run(cmd),
         Commands::Doctor { fix, json } => doctor::run(fix, json),
         Commands::Settings { cmd } => settings_cmd::run(cmd),
+        Commands::Tui => tui_cmd::run(),
+        Commands::Theme { cmd } => theme_cmd::run(cmd),
+        Commands::Widget { cmd } => widget_cmd::run(cmd),
         Commands::Pin { cmd } => panel_cmd::cmd_pin(cmd),
         Commands::Launcher => panel_cmd::cmd_launcher(),
         Commands::Windows { json } => panel_cmd::cmd_windows(json),

@@ -84,6 +84,16 @@ impl AppPaths {
     }
 
     #[must_use]
+    pub fn themes_dir(&self) -> PathBuf {
+        self.config_dir.join("themes")
+    }
+
+    #[must_use]
+    pub fn widgets_file(&self) -> PathBuf {
+        self.config_dir.join("widgets.toml")
+    }
+
+    #[must_use]
     pub fn logs_dir(&self) -> PathBuf {
         self.state_dir.join("logs")
     }

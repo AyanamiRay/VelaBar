@@ -27,24 +27,26 @@
 - **固定快捷应用**：支持 `sp pin add/rm/ls` 实时固定常用程序到任务栏左侧。
 - **工作区切换器**：实时显示工作区数量、当前高亮、各工作区窗口指示，支持点击与滚轮切换。
 - **窗口列表（Taskbar）**：显示窗口图标（`_NET_WM_ICON`）与标题（完整支持中文 CJK 字体渲染），左键聚焦/最小化，中键关闭，右键打开窗口操作菜单（聚焦、最小化/恢复、最大化、移至下一工作区、关闭）。
-- **丝滑交互与动画体验（v0.2.0）**：
-  - **60fps 缓动动画**：任务栏按钮悬停柔和过渡、弹窗滑入展开（预渲染防首帧黑闪）、Apps 启动器亚像素平滑滚动 + 滚动条、以及点击窗口外自动收起弹出层。
-  - **丝滑悬停预览气泡（Hover Tooltip）**：200ms 防抖弹出，鼠标在图标间横向滑动时无缝插值平滑跟随，展示完整窗口标题、CPU/RAM 精确 GiB、网卡名、音量与电量详情。
-  - **合成器感知 32-bit ARGB 透明圆角**：自动检测 `picom` / `metacity` / `compiz` 合成器，支持 `panel.opacity` 半透明与 `panel.floating` 悬浮圆角 Dock 风格；无合成器时自动无缝回退 24-bit 实色。
-  - **多屏独立任务栏**：设置 `panel.monitor all` 自动为每块 RandR 显示器独立生成任务栏，可选 `panel.monitor_windows_only true` 按屏过滤窗口。
-  - **空白处右键快捷菜单**：右键点击任务栏空白区域可直接切换顶部/底部、轮换主题、开启悬浮 Dock、刷新应用目录。
-- **极致省电与防内存泄漏设计**：
-  - Linux 原生 `poll(2)` 事件驱动主循环（空闲时 ≤1 次/秒唤醒，输入延迟 <0.5ms）。
-  - 后台独立线程采样系统监控、音频音量与按目录 `mtime` 增量刷新的应用索引，主 UI 线程零阻塞。
-  - 图标解码即下采样至 ≤32×32 并采用有界 LRU + `Arc` 共享，持久化复用 `Pixmap` 与 X11 Blit 缓冲，定期整理 `SwashCache`，长期运行内存曲线平直。
-- **双协议系统托盘与内置状态模块**：
-  - 同时原生支持 **D-Bus StatusNotifierItem (SNI / AppIndicator)** 与 **X11 XEmbed (`_NET_SYSTEM_TRAY_S0`)**，通吃新版 Clash Verge、Nextcloud、Telegram、Discord、Fcitx5、nm-applet、Flameshot 等。
-  - CPU / 内存实时占用条（直读 `/proc`，零重型守护进程）。
-  - 网络状态（Wi-Fi / 有线 / 离线）。
-  - 音量控制（兼容 PipeWire `wpctl` / PulseAudio `pactl` / ALSA `amixer`，左键静音，滚轮调音量）。
-  - 电量指示（台式机无电池自动隐藏）。
-  - 时钟 + 点击展开实时月历与系统运行时间。
-  - 电源与会话菜单（锁屏、挂起、注销、重启、关机、热重载配置、退出任务栏）。
+- **丝滑交互、高刷与美学体验（v0.3.0）**：
+  - **高刷自适应物理动画**：自动读取显示器真实刷新率（60/120/144/240Hz），全部悬停、弹窗滑入/淡出、Tooltip 滑行、Launcher 平滑滚动、工作区胶囊滑动、窗口按钮平滑伸缩均采用刷新率无关的指数阻尼物理（$1 - e^{-k \cdot \Delta t}$）。
+  - **多层柔光外阴影 + 玻璃顶部高光 + HiDPI 自动缩放**：自动读取 X11 `Xft.dpi`（或通过 `panel.scale` 手动指定），支持 2K/4K 屏无损分数缩放；32-bit ARGB 合成器下提供多层羽化柔光外阴影与 1px 玻璃高光线。
+  - **智能自动隐藏（IntelliHide）**：支持 `panel.autohide = never | always | intellihide`，`intellihide` 仅在最大化或窗口遮挡任务栏时丝滑滑出，鼠标触碰屏幕边缘 2px 瞬间滑回。
+  - **任务栏拖拽排序 & Launcher 中文拼音检索**：鼠标拖动任务栏窗口或固定应用图标即可直接调整顺序；Apps 启动器内置零依赖中文拼音首字母/全拼引擎，无需切换输入法敲 `hh` 搜「火狐浏览器」、敲 `zd` 搜「终端」。
+  - **交互式丰富弹窗**：
+    - **音量弹窗**：可拖动 0–150% 渐变滑块 + 静音开关 + 输出设备（PipeWire / PulseAudio Sink）一键切换；
+    - **系统监控弹窗**：CPU / 内存实时折线图（Sparkline）+ 按需采样 Top 5 进程占用（关闭弹窗零额外 CPU）；
+    - **网络弹窗**：Wi-Fi SSID / 有线接口 / IPv4 / 实时下载上传网速；
+    - **增强日历弹窗**：上/下月翻页、一键回今天、ISO 周数与 2020–2040 农历/节气/节日显示；
+    - **空白处右键实时预览菜单**：直接点击切换主题、自动隐藏、活跃指示样式（`underline | pill | dot`）、悬浮 Dock 与高度，实时看效果不关闭菜单。
+- **极致内存占用与省电架构（v0.3.0）**：
+  - **按需选择性字体加载**：启动时仅加载配置字体 + 首选 UI Sans + CJK Fallback + 等宽字体，避免全盘扫描 Debian 数百个字体文件（常驻内存大幅降低 8–20 MB）。
+  - **零拷贝 MIT-SHM 1.2 + 局部脏矩形刷新**：纯安全 Rust（`#![forbid(unsafe_code)]`）通过 `memfd_create` + `shm::attach_fd` 零拷贝提交，仅刷新并传输变化的按钮区域；搭配 256 项 LRU 文本排版缓存，动画帧 CPU 下降约 80%。
+  - **零轮询事件驱动**：XInput2 `XI_RawButtonPress` 实现 <1ms 零轮询点外关闭弹窗；无秒针时钟精确休眠至下一分钟整点；弹窗/Tooltip 关闭后自动释放离屏缓冲内存。
+- **深度用户自定义（v0.3.0）**：
+  - **`sp tui` 实时预览终端配置向导**：方向键调配置，任务栏实时热重载。
+  - **自定义外部主题 & 单色覆盖**：支持 `~/.config/smooth-panel/themes/<name>.toml`（`sp theme export/use/list`）及 `theme.accent_start` / `theme.accent_end` / `theme.bar_bg` 覆盖。
+  - **自由模块编排 & 自定义脚本小组件**：`panel.modules_left` / `panel.modules_center` / `panel.modules_right` 自由排布（如居中时钟），通过 `sp widget add` 添加任意 Shell 命令胶囊（天气、GPU 温度、Smooth 状态等）。
+  - **双协议系统托盘**：原生支持 **D-Bus StatusNotifierItem (SNI / AppIndicator)** 与 **X11 XEmbed (`_NET_SYSTEM_TRAY_S0`)**，通吃 Clash Verge、Nextcloud、Telegram、Discord、Fcitx5、nm-applet、Flameshot 等。
 
 ---
 
@@ -55,8 +57,8 @@
 从 [Releases](https://github.com/AyanamiRay/gnome-smooth-panel/releases/latest) 下载带版本号的 `.deb` 包：
 
 ```bash
-curl -fLO https://github.com/AyanamiRay/gnome-smooth-panel/releases/download/v0.2.0/smooth-panel_0.2.0_amd64.deb
-sudo apt install ./smooth-panel_0.2.0_amd64.deb
+curl -fLO https://github.com/AyanamiRay/gnome-smooth-panel/releases/download/v0.3.0/smooth-panel_0.3.0_amd64.deb
+sudo apt install ./smooth-panel_0.3.0_amd64.deb
 
 # 安装完成后以普通用户身份启用：
 sp gnome replace
@@ -92,7 +94,7 @@ cd gnome-smooth-panel
 
 ```bash
 bash scripts/build-deb.sh
-sudo apt install ./dist/smooth-panel_0.2.0_amd64.deb
+sudo apt install ./dist/smooth-panel_0.3.0_amd64.deb
 ```
 
 ---
@@ -125,16 +127,25 @@ sp service uninstall               # 卸载开机自启
 sp doctor                          # 全面体检 X11、自启、锁文件、gnome-panel 冲突、字体与音频工具
 sp doctor --fix                    # 自动修复可修复问题
 
-# 强类型配置管理（修改后立即热生效，无需重启！）
-sp settings list                   # 查看所有配置项及来源 [env]/[file]/[default]
-sp settings set panel.position top # 立刻将任务栏切到屏幕顶部（top / bottom）
-sp settings set panel.height 40    # 调整高度（24..=64）
-sp settings set panel.theme nord   # 切换主题：smooth-dark / smooth-light / nord / catppuccin / debian-slate
-sp settings set panel.floating true # 切换悬浮圆角 Dock 风格
-sp settings set panel.opacity 92   # 合成器下调整透明度（50..=100）
-sp settings set panel.monitor all  # 多显示器下每块屏独立显示任务栏
-sp settings explain panel.position # 查看说明、允许值、环境变量名和热重载支持
-sp settings unset panel.height     # 恢复默认值
+# 强类型配置、实时 TUI、自定义主题与脚本小组件（全部热生效！）
+sp tui                                # 打开交互式实时预览配置向导
+sp theme list                         # 查看内置 + 自定义主题
+sp theme export my-theme              # 导出自定义 TOML 主题模板
+sp theme use my-theme                 # 立即切换主题
+sp widget add gpu "echo 42C" --prefix "GPU " --interval 5
+sp widget list                        # 查看自定义脚本小组件
+sp settings list                      # 查看所有配置项及来源 [env]/[file]/[default]
+sp settings set panel.position top    # 立刻将任务栏切到屏幕顶部（top / bottom）
+sp settings set panel.autohide intellihide # 智能自动隐藏（never / always / intellihide）
+sp settings set panel.indicator_style pill # 活跃窗口指示样式（underline / pill / dot）
+sp settings set panel.floating true   # 切换悬浮圆角 Dock 风格
+sp settings set panel.scale 1.5       # HiDPI 缩放（auto 或 0.75..3.0）
+sp settings set panel.font_family "Inter"  # 自定义 UI 字体
+sp settings set theme.accent_start "#ff79c6" # 单色覆盖强调色
+sp settings set panel.modules_center clock   # 自由编排模块（如居中时钟）
+sp settings set panel.monitor all     # 多显示器下每块屏独立显示任务栏
+sp settings explain panel.autohide    # 查看说明、允许值、环境变量名和热重载支持
+sp settings unset panel.height        # 恢复默认值
 
 # 日常任务栏操控
 sp pin ls                          # 查看固定应用

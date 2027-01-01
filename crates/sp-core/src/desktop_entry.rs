@@ -110,6 +110,46 @@ fn command_exists(bin: &str) -> bool {
     std::env::split_paths(&path).any(|d| d.join(bin).is_file())
 }
 
+/// Resolve a best-matching desktop icon name for an X11 `WM_CLASS` (used when
+/// a window provides no `_NET_WM_ICON` property).
+#[must_use]
+pub fn find_icon_for_wm_class<'a>(apps: &'a [DesktopApp], wm_class: &str) -> Option<&'a str> {
+    let key = wm_class.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    // 1. Exact ID or ID suffix match (e.g. `org.gnome.Terminal` matches `gnome-terminal` or `terminal`)
+    for app in apps {
+        let id = app.id.to_ascii_lowercase();
+        let tail = id.rsplit('.').next().unwrap_or(&id);
+        if id == key || tail == key {
+            if let Some(icon) = app.icon.as_deref() {
+                return Some(icon);
+            }
+        }
+    }
+    // 2. Executable basename or display name match
+    for app in apps {
+        let exec_bin = app
+            .exec
+            .split_whitespace()
+            .next()
+            .and_then(|s| s.rsplit('/').next())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if exec_bin == key
+            || app.name.to_ascii_lowercase() == key
+            || exec_bin.contains(&key)
+            || app.id.to_ascii_lowercase().contains(&key)
+        {
+            if let Some(icon) = app.icon.as_deref() {
+                return Some(icon);
+            }
+        }
+    }
+    None
+}
+
 /// Discover all visible desktop apps on the system, deduplicated by desktop ID
 /// (user overrides in `~/.local/share/applications` take precedence over `/usr/share`).
 #[must_use]

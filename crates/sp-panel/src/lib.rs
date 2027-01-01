@@ -8,6 +8,7 @@ pub mod layout;
 pub mod popup;
 pub mod render;
 pub mod runtime;
+pub mod shm_blit;
 pub mod sni;
 pub mod theme;
 pub mod tooltip;

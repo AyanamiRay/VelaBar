@@ -155,7 +155,15 @@ impl Resolved {
 }
 
 const POSITIONS: &[&str] = &["top", "bottom"];
-const THEMES: &[&str] = &["smooth-dark", "smooth-light", "nord", "catppuccin", "debian-slate"];
+pub const BUILTIN_THEMES: &[&str] = &[
+    "smooth-dark",
+    "smooth-light",
+    "nord",
+    "catppuccin",
+    "debian-slate",
+];
+const AUTOHIDE_MODES: &[&str] = &["never", "always", "intellihide"];
+const INDICATOR_STYLES: &[&str] = &["underline", "pill", "dot"];
 
 /// Master settings registry — the single source of truth for CLI, panel, and docs.
 pub const REGISTRY: &[SettingDef] = &[
@@ -178,9 +186,97 @@ pub const REGISTRY: &[SettingDef] = &[
     SettingDef {
         key: "panel.theme",
         env: "SMOOTH_PANEL_THEME",
-        kind: SettingKind::Enum(THEMES),
+        kind: SettingKind::String,
         default_raw: "smooth-dark",
-        description: "Color theme palette (`smooth-dark`, `smooth-light`, `nord`, `catppuccin`, `debian-slate`).",
+        description: "Color theme (`smooth-dark`, `smooth-light`, `nord`, `catppuccin`, `debian-slate`, or custom file in `~/.config/smooth-panel/themes/<name>.toml`).",
+        hot_reload: true,
+    },
+    SettingDef {
+        key: "panel.font_family",
+        env: "SMOOTH_PANEL_FONT_FAMILY",
+        kind: SettingKind::String,
+        default_raw: "",
+        description: "Custom UI font family name (empty = fast selective system Sans + CJK fallback).",
+        hot_reload: true,
+    },
+    SettingDef {
+        key: "panel.radius",
+        env: "SMOOTH_PANEL_RADIUS",
+        kind: SettingKind::U16 { min: 0, max: 20 },
+        default_raw: "7",
+        description: "Corner radius in logical pixels for pills and floating dock (0..=20).",
+        hot_reload: true,
+    },
+    SettingDef {
+        key: "panel.indicator_style",
+        env: "SMOOTH_PANEL_INDICATOR_STYLE",
+        kind: SettingKind::Enum(INDICATOR_STYLES),
+        default_raw: "underline",
+        description: "Active window indicator style (`underline`, `pill`, or `dot`).",
+        hot_reload: true,
+    },
+    SettingDef {
+        key: "panel.scale",
+        env: "SMOOTH_PANEL_SCALE",
+        kind: SettingKind::String,
+        default_raw: "auto",
+        description: "HiDPI UI scale factor (`auto` reads X11 `Xft.dpi`, or explicit float like `1.0`, `1.25`, `1.5`, `2.0`).",
+        hot_reload: true,
+    },
+    SettingDef {
+        key: "panel.autohide",
+        env: "SMOOTH_PANEL_AUTOHIDE",
+        kind: SettingKind::Enum(AUTOHIDE_MODES),
+        default_raw: "never",
+        description: "Auto-hide mode (`never`, `always`, or `intellihide` which hides only when a window overlaps the bar).",
+        hot_reload: true,
+    },
+    SettingDef {
+        key: "panel.modules_left",
+        env: "SMOOTH_PANEL_MODULES_LEFT",
+        kind: SettingKind::List,
+        default_raw: "launcher,pinned,workspaces",
+        description: "Ordered list of modules on the left side (`launcher`, `pinned`, `workspaces`, `custom`, …).",
+        hot_reload: true,
+    },
+    SettingDef {
+        key: "panel.modules_center",
+        env: "SMOOTH_PANEL_MODULES_CENTER",
+        kind: SettingKind::List,
+        default_raw: "windows",
+        description: "Ordered list of modules in the center (`windows`, `clock`, `workspaces`, `custom`, …).",
+        hot_reload: true,
+    },
+    SettingDef {
+        key: "panel.modules_right",
+        env: "SMOOTH_PANEL_MODULES_RIGHT",
+        kind: SettingKind::List,
+        default_raw: "tray,custom,sysmon,network,volume,battery,clock,power",
+        description: "Ordered list of modules on the right side (`tray`, `custom`, `sysmon`, `network`, `volume`, `battery`, `clock`, `power`).",
+        hot_reload: true,
+    },
+    SettingDef {
+        key: "theme.accent_start",
+        env: "SMOOTH_PANEL_ACCENT_START",
+        kind: SettingKind::String,
+        default_raw: "",
+        description: "Optional hex color override for theme gradient accent start (e.g. `#ff79c6`).",
+        hot_reload: true,
+    },
+    SettingDef {
+        key: "theme.accent_end",
+        env: "SMOOTH_PANEL_ACCENT_END",
+        kind: SettingKind::String,
+        default_raw: "",
+        description: "Optional hex color override for theme gradient accent end (e.g. `#bd93f9`).",
+        hot_reload: true,
+    },
+    SettingDef {
+        key: "theme.bar_bg",
+        env: "SMOOTH_PANEL_BAR_BG",
+        kind: SettingKind::String,
+        default_raw: "",
+        description: "Optional hex color override for the taskbar background (e.g. `#11151c`).",
         hot_reload: true,
     },
     SettingDef {
@@ -665,17 +761,39 @@ impl Resolver {
             "top" => PanelPosition::Top,
             _ => PanelPosition::Bottom,
         };
+        let autohide = match get_str("panel.autohide").as_str() {
+            "always" => AutoHideMode::Always,
+            "intellihide" => AutoHideMode::IntelliHide,
+            _ => AutoHideMode::Never,
+        };
+        let indicator_style = match get_str("panel.indicator_style").as_str() {
+            "pill" => IndicatorStyle::Pill,
+            "dot" => IndicatorStyle::Dot,
+            _ => IndicatorStyle::Underline,
+        };
 
         let show_seconds = get_bool("clock.show_seconds", false);
         let mut clock_format = get_str("clock.format");
         if show_seconds && clock_format == "%m-%d %a %H:%M" {
             clock_format = "%m-%d %a %H:%M:%S".to_string();
         }
+        let clock_has_seconds = show_seconds || clock_format.contains("%S") || clock_format.contains("%T") || clock_format.contains("%X");
 
         PanelConfig {
             position,
             height: get_u16("panel.height", 36),
             theme: get_str("panel.theme"),
+            font_family: get_str("panel.font_family"),
+            radius: get_u16("panel.radius", 7),
+            indicator_style,
+            scale: get_str("panel.scale"),
+            autohide,
+            modules_left: get_list("panel.modules_left"),
+            modules_center: get_list("panel.modules_center"),
+            modules_right: get_list("panel.modules_right"),
+            accent_start_override: get_str("theme.accent_start"),
+            accent_end_override: get_str("theme.accent_end"),
+            bar_bg_override: get_str("theme.bar_bg"),
             monitor: get_str("panel.monitor"),
             monitor_windows_only: get_bool("panel.monitor_windows_only", false),
             opacity: get_u16("panel.opacity", 96),
@@ -694,6 +812,7 @@ impl Resolver {
             show_battery: get_bool("panel.show_battery", true),
             show_power: get_bool("panel.show_power", true),
             clock_format,
+            clock_show_seconds: clock_has_seconds,
             pinned_apps: get_list("pinned.apps"),
             supervisor_max_attempts: get_u16("supervisor.max_attempts", 8),
             supervisor_health_interval_secs: get_u16("supervisor.health_interval_secs", 15),
@@ -718,12 +837,59 @@ impl fmt::Display for PanelPosition {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoHideMode {
+    Never,
+    Always,
+    IntelliHide,
+}
+
+impl fmt::Display for AutoHideMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Never => write!(f, "never"),
+            Self::Always => write!(f, "always"),
+            Self::IntelliHide => write!(f, "intellihide"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndicatorStyle {
+    Underline,
+    Pill,
+    Dot,
+}
+
+impl fmt::Display for IndicatorStyle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Underline => write!(f, "underline"),
+            Self::Pill => write!(f, "pill"),
+            Self::Dot => write!(f, "dot"),
+        }
+    }
+}
+
 /// Strongly-typed materialized configuration consumed by `sp-panel` and the supervisor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PanelConfig {
     pub position: PanelPosition,
     pub height: u16,
     pub theme: String,
+    pub font_family: String,
+    pub radius: u16,
+    pub indicator_style: IndicatorStyle,
+    pub scale: String,
+    pub autohide: AutoHideMode,
+    pub modules_left: Vec<String>,
+    pub modules_center: Vec<String>,
+    pub modules_right: Vec<String>,
+    pub accent_start_override: String,
+    pub accent_end_override: String,
+    pub bar_bg_override: String,
     pub monitor: String,
     pub monitor_windows_only: bool,
     pub opacity: u16,
@@ -742,10 +908,23 @@ pub struct PanelConfig {
     pub show_battery: bool,
     pub show_power: bool,
     pub clock_format: String,
+    pub clock_show_seconds: bool,
     pub pinned_apps: Vec<String>,
     pub supervisor_max_attempts: u16,
     pub supervisor_health_interval_secs: u16,
     pub wait_display_secs: u16,
+}
+
+impl PanelConfig {
+    /// Parse explicit `panel.scale` override (returns `None` for `"auto"` or invalid values).
+    #[must_use]
+    pub fn explicit_scale(&self) -> Option<f32> {
+        let s = self.scale.trim();
+        if s.is_empty() || s.eq_ignore_ascii_case("auto") {
+            return None;
+        }
+        s.parse::<f32>().ok().map(|v| v.clamp(0.75, 3.0))
+    }
 }
 
 impl Default for PanelConfig {

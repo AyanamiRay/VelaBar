@@ -51,18 +51,32 @@ echo '==> 3. Testing supervised background launch (`sp up`) + duplicate immunity
 "$BIN" up
 "$BIN" up   # Second call must be idempotent and exit 0 without spawning a duplicate!
 
-echo "==> 4. Testing live IPC status, windows, settings hot-reload"
+echo "==> 4. Testing live IPC status, windows, themes, widgets, settings hot-reload"
 "$BIN" status
 "$BIN" status --json
 "$BIN" settings list
+"$BIN" theme list
+"$BIN" theme export ci-dracula --from smooth-dark
+"$BIN" theme use ci-dracula
+"$BIN" status --json | grep -q '"theme": "ci-dracula"'
+"$BIN" widget add demo "echo OK" --interval 10 --prefix "CI "
+"$BIN" widget list
 "$BIN" settings set panel.position top
 "$BIN" settings set panel.theme nord
 "$BIN" settings set panel.height 40
 "$BIN" settings set panel.floating true
 "$BIN" settings set panel.opacity 92
+"$BIN" settings set panel.autohide intellihide
+"$BIN" settings set panel.indicator_style pill
 "$BIN" settings set panel.monitor all
 "$BIN" status --json | grep -q '"position": "top"'
 "$BIN" status --json | grep -q '"theme": "nord"'
+PANEL_PID=$("$BIN" status --json | sed -n 's/.*"pid": \([0-9]*\).*/\1/p' | head -n1)
+if [ -n "$PANEL_PID" ] && [ -r "/proc/${PANEL_PID}/status" ]; then
+    grep -E '^(VmRSS|Threads):' "/proc/${PANEL_PID}/status" || true
+fi
+"$BIN" widget rm demo
+"$BIN" settings set panel.autohide never
 
 echo "==> 5. Testing boot autostart install + status + gnome replace/restore + doctor"
 "$BIN" service install --mode xdg

@@ -1,15 +1,18 @@
-//! Floating override-redirect X11 popup manager with:
-//! - 60fps cubic ease-out slide-in animation
-//! - Pre-mapped background color + immediate paint (ZERO first-frame black flash!)
-//! - Sub-pixel smooth scrolling in App Launcher
-//! - Dynamic X11 keysym mapping + Tab/Ctrl+U/Home/End/PgUp/PgDn shortcuts
-//! - Full window context menu (Always on Top, real Next Workspace wrap-around, Pin App)
-//! - Taskbar empty-area right-click quick settings menu (`BarMenu`)
+//! Floating override-redirect X11 popup manager (v0.3.0):
+//! - Refresh-rate-independent cubic ease-out slide-in + 75ms smooth fade/slide-out close!
+//! - Pre-mapped background + immediate paint (ZERO first-frame black flash)
+//! - HiDPI fractional scaling & composited drop-shadow padding coordinate translation
+//! - Cached Pinyin App Launcher with dt-independent sub-pixel smooth scrolling
+//! - Interactive Lunar Calendar (prev/next month, Today jump, wheel navigation)
+//! - Interactive Volume Slider + Mute + Audio Output Sink switcher popup
+//! - Live SysMon Sparkline + Top-5 Processes popup & Network live throughput popup
+//! - Live-preview BarMenu (click-to-cycle Theme, Auto-Hide, Indicator, Floating, Height!)
 
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
 use anyhow::Result;
+use chrono::{Datelike, Local};
 use sp_core::desktop_entry::DesktopApp;
 use sp_core::settings::PanelPosition;
 use sp_core::telemetry::TelemetrySnapshot;
@@ -22,14 +25,16 @@ use x11rb::wrapper::ConnectionExt as WrapperExt;
 
 use crate::atoms::Atoms;
 use crate::ewmh::{self, MonitorGeometry};
-use crate::render::{self, PopupView, Renderer};
+use crate::render::{self, PopupView, Renderer, POPUP_SHADOW_PAD};
 use crate::theme::Theme;
 use crate::visual::WindowVisual;
 
-const SLIDE_ANIM_MS: f32 = 120.0;
+const SLIDE_ANIM_MS: f32 = 115.0;
+const CLOSE_ANIM_MS: f32 = 75.0;
 const SLIDE_OFFSET_PX: f32 = 12.0;
+const SCROLL_RATE: f32 = 24.0;
 
-/// Action emitted by a popup click or keypress for the main runtime to execute.
+/// Action emitted by a popup click, drag, wheel, or keypress for the main runtime to execute.
 #[derive(Debug, Clone)]
 pub enum PopupAction {
     None,
@@ -39,7 +44,14 @@ pub enum PopupAction {
     RefreshApps,
     TogglePosition,
     CycleTheme,
+    CycleAutoHide,
+    CycleIndicatorStyle,
     ToggleFloating,
+    AdjustHeight(i16),
+    SetVolume(u8),
+    AdjustVolume(i8),
+    ToggleMute,
+    SetAudioSink(String),
     FocusWindow(u32),
     MinimizeWindow(u32),
     ToggleMaximizeWindow(u32),
@@ -52,6 +64,33 @@ pub enum PopupAction {
     CloseWindow(u32),
 }
 
+impl PopupAction {
+    /// True if executing this action should keep the popup open for live interactive tweaking.
+    #[must_use]
+    pub const fn keeps_popup_open(&self) -> bool {
+        matches!(
+            self,
+            Self::None
+                | Self::CycleTheme
+                | Self::CycleAutoHide
+                | Self::CycleIndicatorStyle
+                | Self::ToggleFloating
+                | Self::AdjustHeight(_)
+                | Self::SetVolume(_)
+                | Self::AdjustVolume(_)
+                | Self::ToggleMute
+                | Self::SetAudioSink(_)
+        )
+    }
+}
+
+/// Outcome of one animation tick on an `ActivePopup`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PopupTick {
+    pub need_repaint: bool,
+    pub finished_closing: bool,
+}
+
 /// Active floating popup window on X11 with animation & smooth-scroll state.
 pub struct ActivePopup {
     pub window: Window,
@@ -60,12 +99,15 @@ pub struct ActivePopup {
     pub target_y: i32,
     pub width: u16,
     pub height: u16,
+    pub scale: f32,
+    pub composited: bool,
     pub position: PanelPosition,
     pub view: PopupView,
     opened_at: Instant,
+    closing_at: Option<Instant>,
     animations: bool,
     last_anim_done: bool,
-    /// Dynamic keyboard mapping fetched once for the popup lifetime (min_keycode, keysyms_per_keycode, keysyms).
+    /// Dynamic keyboard mapping fetched once for the popup lifetime.
     keymap: Option<(u8, u8, Vec<u32>)>,
 }
 
@@ -81,8 +123,9 @@ impl ActivePopup {
         position: PanelPosition,
         bar_height: u16,
         floating: bool,
+        scale: f32,
         anchor_x: i32,
-        view: PopupView,
+        mut view: PopupView,
         renderer: &mut Renderer,
         apps: &[DesktopApp],
         telemetry: &TelemetrySnapshot,
@@ -90,17 +133,24 @@ impl ActivePopup {
         font_size: u16,
         animations: bool,
     ) -> Result<Self> {
-        let (width, height) = popup_dimensions(&view);
-        let x = anchor_x.clamp(mon.x + 6, mon.x + i32::from(mon.width) - i32::from(width) - 6);
+        view.ensure_launcher_cache(apps);
+        let s = scale.clamp(0.75, 3.0);
+        let (width, height) = popup_dimensions(&view, s, visual.composited);
+        let shadow_pad = if visual.composited { POPUP_SHADOW_PAD } else { 0 };
+        let x = (anchor_x - shadow_pad).clamp(
+            mon.x + 2,
+            mon.x + i32::from(mon.width) - i32::from(width) - 2,
+        );
         let (_, bar_y, _) = mon.bar_geometry(position, bar_height, floating);
         let target_y = match position {
-            PanelPosition::Top => bar_y + i32::from(bar_height) + 4,
-            PanelPosition::Bottom => bar_y - i32::from(height) - 4,
+            PanelPosition::Top => bar_y + i32::from(bar_height) + 4 - shadow_pad,
+            PanelPosition::Bottom => bar_y - i32::from(height) - 4 + shadow_pad,
         };
         let initial_y = if animations {
+            let off = (SLIDE_OFFSET_PX * s).round() as i32;
             match position {
-                PanelPosition::Top => target_y - SLIDE_OFFSET_PX as i32,
-                PanelPosition::Bottom => target_y + SLIDE_OFFSET_PX as i32,
+                PanelPosition::Top => target_y - off,
+                PanelPosition::Bottom => target_y + off,
             }
         } else {
             target_y
@@ -109,6 +159,7 @@ impl ActivePopup {
         let win = conn.generate_id()?;
         let mask = EventMask::EXPOSURE
             | EventMask::BUTTON_PRESS
+            | EventMask::BUTTON_RELEASE
             | EventMask::POINTER_MOTION
             | EventMask::KEY_PRESS
             | EventMask::FOCUS_CHANGE
@@ -161,6 +212,7 @@ impl ActivePopup {
             &view,
             width,
             height,
+            s,
             apps,
             telemetry,
             theme,
@@ -183,9 +235,12 @@ impl ActivePopup {
             target_y,
             width,
             height,
+            scale: s,
+            composited: visual.composited,
             position,
             view,
             opened_at: Instant::now(),
+            closing_at: None,
             animations,
             last_anim_done: !animations,
             keymap,
@@ -193,8 +248,25 @@ impl ActivePopup {
     }
 
     #[must_use]
+    pub fn is_closing(&self) -> bool {
+        self.closing_at.is_some()
+    }
+
+    /// Initiate smooth 75ms fade/slide-out close when animations+compositor are active.
+    /// Returns `true` if the popup should be closed immediately without animating.
+    pub fn begin_close(&mut self) -> bool {
+        if !self.animations || !self.composited {
+            return true;
+        }
+        if self.closing_at.is_none() {
+            self.closing_at = Some(Instant::now());
+        }
+        false
+    }
+
+    #[must_use]
     pub fn is_animating(&self) -> bool {
-        if !self.last_anim_done {
+        if self.closing_at.is_some() || !self.last_anim_done {
             return true;
         }
         if let PopupView::Launcher {
@@ -203,20 +275,43 @@ impl ActivePopup {
             ..
         } = &self.view
         {
-            return (scroll_px - target_scroll_px).abs() > 0.5;
+            return (scroll_px - target_scroll_px).abs() > 0.4;
         }
         false
     }
 
-    /// Advance 60fps slide-in & smooth scroll animations. Returns `true` if a repaint is needed.
-    pub fn tick_animation<C: Connection>(&mut self, conn: &C, visual: &WindowVisual) -> bool {
-        let mut need_repaint = false;
+    /// Advance refresh-rate-independent slide-in, close fade-out, and smooth scroll animations.
+    pub fn tick_animation<C: Connection>(
+        &mut self,
+        conn: &C,
+        visual: &WindowVisual,
+        dt_secs: f32,
+    ) -> PopupTick {
+        let mut out = PopupTick::default();
+
+        // Smooth 75ms fade/slide-out close
+        if let Some(started) = self.closing_at {
+            let t = ((started.elapsed().as_secs_f32() * 1000.0) / CLOSE_ANIM_MS).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                out.finished_closing = true;
+                return out;
+            }
+            let off = (t * 6.0 * self.scale).round() as i32;
+            let y = match self.position {
+                PanelPosition::Top => self.target_y - off,
+                PanelPosition::Bottom => self.target_y + off,
+            };
+            let _ = conn.configure_window(self.window, &ConfigureWindowAux::new().y(y));
+            let _ = conn.flush();
+            out.need_repaint = true;
+            return out;
+        }
 
         if !self.last_anim_done {
             let t = ((self.opened_at.elapsed().as_secs_f32() * 1000.0) / SLIDE_ANIM_MS)
                 .clamp(0.0, 1.0);
             let ease = 1.0 - (1.0 - t).powi(3);
-            let off = ((1.0 - ease) * SLIDE_OFFSET_PX).round() as i32;
+            let off = ((1.0 - ease) * SLIDE_OFFSET_PX * self.scale).round() as i32;
             let y = match self.position {
                 PanelPosition::Top => self.target_y - off,
                 PanelPosition::Bottom => self.target_y + off,
@@ -224,11 +319,11 @@ impl ActivePopup {
             let _ = conn.configure_window(self.window, &ConfigureWindowAux::new().y(y));
             let _ = conn.flush();
             if visual.composited {
-                need_repaint = true;
+                out.need_repaint = true;
             }
             if t >= 1.0 {
                 self.last_anim_done = true;
-                need_repaint = true;
+                out.need_repaint = true;
             }
         }
 
@@ -239,30 +334,42 @@ impl ActivePopup {
         } = &mut self.view
         {
             let diff = *target_scroll_px - *scroll_px;
-            if diff.abs() > 0.5 {
-                *scroll_px += diff * 0.35;
-                need_repaint = true;
+            if diff.abs() > 0.4 {
+                let factor = 1.0 - (-SCROLL_RATE * dt_secs).exp();
+                *scroll_px += diff * factor;
+                out.need_repaint = true;
             } else if (*scroll_px - *target_scroll_px).abs() > 0.0 {
                 *scroll_px = *target_scroll_px;
-                need_repaint = true;
+                out.need_repaint = true;
             }
         }
 
-        need_repaint
+        out
     }
 
-    /// True if root coordinate `(rx, ry)` lies inside this popup window.
+    /// True if root coordinate `(rx, ry)` lies inside this popup's visible card.
     #[must_use]
     pub const fn contains_root_point(&self, rx: i32, ry: i32) -> bool {
-        rx >= self.x
-            && rx < self.x + self.width as i32
-            && ry >= self.target_y
-            && ry < self.target_y + self.height as i32
+        let pad = if self.composited { POPUP_SHADOW_PAD } else { 0 };
+        rx >= self.x + pad
+            && rx < self.x + self.width as i32 - pad
+            && ry >= self.target_y + pad
+            && ry < self.target_y + self.height as i32 - pad
+    }
+
+    /// Convert raw X11 event coordinates inside the popup window to logical unscaled card coords.
+    fn to_logical(&self, x: i32, y: i32) -> (i32, i32, i32, i32) {
+        let pad = if self.composited { POPUP_SHADOW_PAD } else { 0 };
+        let lx = ((x - pad) as f32 / self.scale).round() as i32;
+        let ly = ((y - pad) as f32 / self.scale).round() as i32;
+        let lw = ((i32::from(self.width) - pad * 2) as f32 / self.scale).round() as i32;
+        let lh = ((i32::from(self.height) - pad * 2) as f32 / self.scale).round() as i32;
+        (lx, ly, lw, lh)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn render<C: Connection>(
-        &self,
+        &mut self,
         conn: &C,
         visual: &WindowVisual,
         renderer: &mut Renderer,
@@ -271,7 +378,11 @@ impl ActivePopup {
         theme: &Theme,
         font_size: u16,
     ) -> Result<()> {
-        let opacity = if self.animations && visual.composited && !self.last_anim_done {
+        self.view.ensure_launcher_cache(apps);
+        let opacity = if let Some(started) = self.closing_at {
+            let t = ((started.elapsed().as_secs_f32() * 1000.0) / CLOSE_ANIM_MS).clamp(0.0, 1.0);
+            (1.0 - t).powi(2)
+        } else if self.animations && visual.composited && !self.last_anim_done {
             let t = ((self.opened_at.elapsed().as_secs_f32() * 1000.0) / SLIDE_ANIM_MS)
                 .clamp(0.0, 1.0);
             0.25 + 0.75 * (1.0 - (1.0 - t).powi(3))
@@ -286,6 +397,7 @@ impl ActivePopup {
             &self.view,
             self.width,
             self.height,
+            self.scale,
             apps,
             telemetry,
             theme,
@@ -300,8 +412,9 @@ impl ActivePopup {
         let _ = conn.flush();
     }
 
-    /// Handle mouse motion inside the popup; returns `true` if redraw is needed.
-    pub fn on_motion(&mut self, x: i32, y: i32) -> bool {
+    /// Handle mouse motion inside the popup. Returns `(dirty, optional_action)` (action used for volume slider drag!).
+    pub fn on_motion(&mut self, x: i32, y: i32, telemetry: &TelemetrySnapshot) -> (bool, PopupAction) {
+        let (lx, ly, lw, lh) = self.to_logical(x, y);
         match &mut self.view {
             PopupView::Launcher {
                 selected,
@@ -309,103 +422,154 @@ impl ActivePopup {
                 hover_cat,
                 ..
             } => {
-                let mut changed = false;
-                let new_cat = if (54..=78).contains(&y) {
-                    hit_category_tab(x, i32::from(self.width))
+                let new_cat = if (54..78).contains(&ly) {
+                    hit_category_tab(lx, lw)
                 } else {
                     None
                 };
-                if *hover_cat != new_cat {
+                let mut changed = false;
+                if new_cat != *hover_cat {
                     *hover_cat = new_cat;
                     changed = true;
                 }
-                if y >= 86 && y < i32::from(self.height) - 28 {
-                    let row = ((y - 86 + scroll_px.round() as i32) / 36).max(0) as usize;
-                    if *selected != row {
-                        *selected = row;
+                let list_top = 86;
+                let list_bottom = lh - 28;
+                if ly >= list_top && ly < list_bottom {
+                    let idx = ((ly - list_top + scroll_px.round() as i32) / 36).max(0) as usize;
+                    if idx != *selected {
+                        *selected = idx;
                         changed = true;
                     }
                 }
-                changed
+                (changed, PopupAction::None)
             }
             PopupView::WindowMenu { hover_item, .. } => {
-                let next = menu_item_at(y, 7);
-                if *hover_item != next {
+                let next = menu_item_at(ly, 7);
+                if next != *hover_item {
                     *hover_item = next;
-                    true
-                } else {
-                    false
+                    return (true, PopupAction::None);
                 }
+                (false, PopupAction::None)
             }
             PopupView::PowerMenu { hover_item } => {
-                let next = menu_item_at(y, 7);
-                if *hover_item != next {
+                let next = menu_item_at(ly, 7);
+                if next != *hover_item {
                     *hover_item = next;
-                    true
-                } else {
-                    false
+                    return (true, PopupAction::None);
                 }
+                (false, PopupAction::None)
             }
             PopupView::BarMenu { hover_item, .. } => {
-                let next = menu_item_at(y, 6);
-                if *hover_item != next {
+                let next = menu_item_at(ly, 9);
+                if next != *hover_item {
                     *hover_item = next;
-                    true
-                } else {
-                    false
+                    return (true, PopupAction::None);
                 }
+                (false, PopupAction::None)
             }
-            PopupView::Calendar => false,
+            PopupView::Calendar { hover_nav, .. } => {
+                let next = calendar_nav_at(lx, ly, lw);
+                if next != *hover_nav {
+                    *hover_nav = next;
+                    return (true, PopupAction::None);
+                }
+                (false, PopupAction::None)
+            }
+            PopupView::VolumePopup {
+                dragging,
+                hover_sink,
+                hover_mute,
+            } => {
+                if *dragging {
+                    let pct = volume_slider_percent(lx, lw);
+                    return (true, PopupAction::SetVolume(pct));
+                }
+                let next_mute = (14..46).contains(&lx) && (44..72).contains(&ly);
+                let next_sink = if ly >= 112 {
+                    let idx = ((ly - 112) / 28) as usize;
+                    (idx < telemetry.audio_sinks.len().min(4)).then_some(idx)
+                } else {
+                    None
+                };
+                if next_mute != *hover_mute || next_sink != *hover_sink {
+                    *hover_mute = next_mute;
+                    *hover_sink = next_sink;
+                    return (true, PopupAction::None);
+                }
+                (false, PopupAction::None)
+            }
+            PopupView::SysMonPopup | PopupView::NetworkPopup => (false, PopupAction::None),
         }
     }
 
-    /// Handle mouse click or wheel inside the popup.
-    pub fn on_button(&mut self, button: u8, x: i32, y: i32, apps: &[DesktopApp]) -> PopupAction {
+    pub fn on_button_release(&mut self) {
+        if let PopupView::VolumePopup { dragging, .. } = &mut self.view {
+            *dragging = false;
+        }
+    }
+
+    /// Handle mouse click or scroll wheel inside the popup.
+    pub fn on_button(
+        &mut self,
+        button: u8,
+        x: i32,
+        y: i32,
+        apps: &[DesktopApp],
+        telemetry: &TelemetrySnapshot,
+    ) -> PopupAction {
+        let (lx, ly, lw, lh) = self.to_logical(x, y);
+        self.view.ensure_launcher_cache(apps);
+
         match &mut self.view {
             PopupView::Launcher {
-                query,
                 selected,
                 scroll_px,
                 target_scroll_px,
                 category,
+                cached_indices,
+                cache_valid,
                 ..
             } => {
-                let filtered = render::filter_launcher_apps(apps, query, category.as_deref());
-                let list_h = (i32::from(self.height) - 86 - 28).max(36);
-                let max_scroll = ((filtered.len() as i32) * 36 - list_h).max(0) as f32;
-                // Smooth wheel scroll (1.5 rows per notch)
+                let list_h = (lh - 86 - 28).max(36);
+                let max_scroll = ((cached_indices.len() as i32) * 36 - list_h).max(0) as f32;
+
                 if button == 4 {
-                    *target_scroll_px = (*target_scroll_px - 54.0).clamp(0.0, max_scroll);
+                    *target_scroll_px = (*target_scroll_px - 72.0).clamp(0.0, max_scroll);
                     return PopupAction::None;
                 }
                 if button == 5 {
-                    *target_scroll_px = (*target_scroll_px + 54.0).clamp(0.0, max_scroll);
+                    *target_scroll_px = (*target_scroll_px + 72.0).clamp(0.0, max_scroll);
                     return PopupAction::None;
                 }
                 if button != 1 {
                     return PopupAction::None;
                 }
-                if (54..=78).contains(&y) {
-                    if let Some(ci) = hit_category_tab(x, i32::from(self.width)) {
-                        let cat = render::launcher_categories()[ci];
-                        *category = if cat == "All" {
-                            None
-                        } else {
-                            Some(cat.to_string())
-                        };
-                        *selected = 0;
-                        *scroll_px = 0.0;
-                        *target_scroll_px = 0.0;
+                if (54..78).contains(&ly) {
+                    if let Some(ci) = hit_category_tab(lx, lw) {
+                        let cats = render::launcher_categories();
+                        if let Some(&cat) = cats.get(ci) {
+                            *category = if cat == "All" {
+                                None
+                            } else {
+                                Some(cat.to_string())
+                            };
+                            *selected = 0;
+                            *scroll_px = 0.0;
+                            *target_scroll_px = 0.0;
+                            *cache_valid = false;
+                        }
                     }
                     return PopupAction::None;
                 }
-                if y >= 86 && y < i32::from(self.height) - 28 {
-                    let idx = ((y - 86 + scroll_px.round() as i32) / 36).max(0) as usize;
-                    if let Some(app) = filtered.get(idx) {
-                        if let Err(e) = app.launch() {
-                            tracing::warn!(app = %app.name, error = %e, "failed to launch app");
+                let list_top = 86;
+                let list_bottom = lh - 28;
+                if ly >= list_top && ly < list_bottom {
+                    let idx = ((ly - list_top + scroll_px.round() as i32) / 36).max(0) as usize;
+                    if let Some(&app_idx) = cached_indices.get(idx) {
+                        if let Some(app) = apps.get(app_idx) {
+                            let _ = app.launch();
+                            return PopupAction::Close;
                         }
-                        return PopupAction::Close;
                     }
                 }
                 PopupAction::None
@@ -413,29 +577,21 @@ impl ActivePopup {
             PopupView::WindowMenu {
                 window_id,
                 app_class,
-                minimized,
                 current_desktop,
                 ..
             } => {
                 if button != 1 {
                     return PopupAction::None;
                 }
-                let Some(idx) = menu_item_at(y, 7) else {
+                let Some(idx) = menu_item_at(ly, 7) else {
                     return PopupAction::None;
                 };
                 let wid = *window_id;
-                let was_min = *minimized;
-                let cur_desk = *current_desktop;
                 let cls = app_class.clone();
+                let cur_desk = *current_desktop;
                 match idx {
                     0 => PopupAction::FocusWindow(wid),
-                    1 => {
-                        if was_min {
-                            PopupAction::FocusWindow(wid)
-                        } else {
-                            PopupAction::MinimizeWindow(wid)
-                        }
-                    }
+                    1 => PopupAction::MinimizeWindow(wid),
                     2 => PopupAction::ToggleMaximizeWindow(wid),
                     3 => PopupAction::ToggleAboveWindow(wid),
                     4 => PopupAction::MoveWindowNextWorkspace {
@@ -447,11 +603,73 @@ impl ActivePopup {
                     _ => PopupAction::None,
                 }
             }
+            PopupView::Calendar { year, month, .. } => {
+                let delta = match button {
+                    4 => Some(-1),
+                    5 => Some(1),
+                    1 => calendar_nav_at(lx, ly, lw),
+                    _ => None,
+                };
+                match delta {
+                    Some(-1) => {
+                        if *month == 1 {
+                            *year -= 1;
+                            *month = 12;
+                        } else {
+                            *month -= 1;
+                        }
+                    }
+                    Some(1) => {
+                        if *month == 12 {
+                            *year += 1;
+                            *month = 1;
+                        } else {
+                            *month += 1;
+                        }
+                    }
+                    Some(0) => {
+                        let now = Local::now();
+                        *year = now.year();
+                        *month = now.month();
+                    }
+                    _ => {}
+                }
+                PopupAction::None
+            }
+            PopupView::VolumePopup { dragging, .. } => {
+                if button == 4 {
+                    return PopupAction::AdjustVolume(5);
+                }
+                if button == 5 {
+                    return PopupAction::AdjustVolume(-5);
+                }
+                if button != 1 {
+                    return PopupAction::None;
+                }
+                // Mute icon click
+                if (14..46).contains(&lx) && (44..72).contains(&ly) {
+                    return PopupAction::ToggleMute;
+                }
+                // Slider click / drag start
+                if lx >= 50 && lx <= lw - 10 && (40..76).contains(&ly) {
+                    *dragging = true;
+                    let pct = volume_slider_percent(lx, lw);
+                    return PopupAction::SetVolume(pct);
+                }
+                // Output sink selection
+                if ly >= 112 {
+                    let idx = ((ly - 112) / 28) as usize;
+                    if let Some(sink) = telemetry.audio_sinks.get(idx) {
+                        return PopupAction::SetAudioSink(sink.id.clone());
+                    }
+                }
+                PopupAction::None
+            }
             PopupView::PowerMenu { .. } => {
                 if button != 1 {
                     return PopupAction::None;
                 }
-                let Some(idx) = menu_item_at(y, 7) else {
+                let Some(idx) = menu_item_at(ly, 7) else {
                     return PopupAction::None;
                 };
                 match idx {
@@ -497,20 +715,29 @@ impl ActivePopup {
                 if button != 1 {
                     return PopupAction::None;
                 }
-                let Some(idx) = menu_item_at(y, 6) else {
+                let Some(idx) = menu_item_at(ly, 9) else {
                     return PopupAction::None;
                 };
                 match idx {
                     0 => PopupAction::TogglePosition,
                     1 => PopupAction::CycleTheme,
-                    2 => PopupAction::ToggleFloating,
-                    3 => PopupAction::RefreshApps,
-                    4 => PopupAction::ReloadConfig,
-                    5 => PopupAction::QuitPanel,
+                    2 => PopupAction::CycleAutoHide,
+                    3 => PopupAction::CycleIndicatorStyle,
+                    4 => PopupAction::ToggleFloating,
+                    5 => {
+                        if lx >= lw - 58 {
+                            PopupAction::AdjustHeight(2)
+                        } else {
+                            PopupAction::AdjustHeight(-2)
+                        }
+                    }
+                    6 => PopupAction::RefreshApps,
+                    7 => PopupAction::ReloadConfig,
+                    8 => PopupAction::QuitPanel,
                     _ => PopupAction::None,
                 }
             }
-            PopupView::Calendar => PopupAction::None,
+            PopupView::SysMonPopup | PopupView::NetworkPopup => PopupAction::None,
         }
     }
 
@@ -532,21 +759,25 @@ impl ActivePopup {
             return (false, PopupAction::Close);
         }
 
+        let (_, _, _, lh) = self.to_logical(0, 0);
+        self.view.ensure_launcher_cache(apps);
+
         let PopupView::Launcher {
             query,
             selected,
             scroll_px,
             target_scroll_px,
             category,
+            cached_indices,
+            cache_valid,
             ..
         } = &mut self.view
         else {
             return (false, PopupAction::None);
         };
 
-        let filtered = render::filter_launcher_apps(apps, query, category.as_deref());
-        let list_h = (i32::from(self.height) - 86 - 28).max(36);
-        let max_scroll = ((filtered.len() as i32) * 36 - list_h).max(0) as f32;
+        let list_h = (lh - 86 - 28).max(36);
+        let max_scroll = ((cached_indices.len() as i32) * 36 - list_h).max(0) as f32;
 
         // Ctrl+U clears search query
         if ctrl && (keysym == b'u' as u32 || keysym == b'U' as u32) {
@@ -555,6 +786,7 @@ impl ActivePopup {
                 *selected = 0;
                 *scroll_px = 0.0;
                 *target_scroll_px = 0.0;
+                *cache_valid = false;
                 return (true, PopupAction::None);
             }
             return (false, PopupAction::None);
@@ -563,9 +795,11 @@ impl ActivePopup {
         match keysym {
             // Return / KP_Enter
             0xFF0D | 0xFF8D => {
-                if let Some(app) = filtered.get(*selected) {
-                    let _ = app.launch();
-                    return (false, PopupAction::Close);
+                if let Some(&app_idx) = cached_indices.get(*selected) {
+                    if let Some(app) = apps.get(app_idx) {
+                        let _ = app.launch();
+                        return (false, PopupAction::Close);
+                    }
                 }
                 (false, PopupAction::None)
             }
@@ -585,6 +819,7 @@ impl ActivePopup {
                 *selected = 0;
                 *scroll_px = 0.0;
                 *target_scroll_px = 0.0;
+                *cache_valid = false;
                 (true, PopupAction::None)
             }
             // BackSpace
@@ -593,6 +828,7 @@ impl ActivePopup {
                     *selected = 0;
                     *scroll_px = 0.0;
                     *target_scroll_px = 0.0;
+                    *cache_valid = false;
                     (true, PopupAction::None)
                 } else {
                     (false, PopupAction::None)
@@ -609,7 +845,7 @@ impl ActivePopup {
             }
             // Down
             0xFF54 => {
-                if *selected + 1 < filtered.len() {
+                if *selected + 1 < cached_indices.len() {
                     *selected += 1;
                     ensure_selected_visible(*selected, list_h, max_scroll, target_scroll_px);
                     return (true, PopupAction::None);
@@ -623,8 +859,8 @@ impl ActivePopup {
                 (true, PopupAction::None)
             }
             // End
-            0xFF57 if !filtered.is_empty() => {
-                *selected = filtered.len() - 1;
+            0xFF57 if !cached_indices.is_empty() => {
+                *selected = cached_indices.len() - 1;
                 *target_scroll_px = max_scroll;
                 (true, PopupAction::None)
             }
@@ -635,18 +871,30 @@ impl ActivePopup {
                 (true, PopupAction::None)
             }
             // PageDown
-            0xFF56 if !filtered.is_empty() => {
-                *selected = (*selected + 6).min(filtered.len() - 1);
+            0xFF56 if !cached_indices.is_empty() => {
+                *selected = (*selected + 6).min(cached_indices.len() - 1);
                 ensure_selected_visible(*selected, list_h, max_scroll, target_scroll_px);
                 (true, PopupAction::None)
             }
-            // Printable Latin-1 / ASCII keysyms (0x0020..=0x007E)
+            // Printable ASCII/Latin-1 (0x0020..=0x007E) OR X11 Unicode keysym (0x0100_0000 | codepoint)
             0x0020..=0x007E if !ctrl => {
                 if let Some(ch) = char::from_u32(keysym) {
                     query.push(ch);
                     *selected = 0;
                     *scroll_px = 0.0;
                     *target_scroll_px = 0.0;
+                    *cache_valid = false;
+                    return (true, PopupAction::None);
+                }
+                (false, PopupAction::None)
+            }
+            0x0100_0100..=0x0110_FFFF if !ctrl => {
+                if let Some(ch) = char::from_u32(keysym & 0x00FF_FFFF) {
+                    query.push(ch);
+                    *selected = 0;
+                    *scroll_px = 0.0;
+                    *target_scroll_px = 0.0;
+                    *cache_valid = false;
                     return (true, PopupAction::None);
                 }
                 (false, PopupAction::None)
@@ -714,6 +962,28 @@ fn hit_category_tab(x: i32, width: i32) -> Option<usize> {
     None
 }
 
+fn calendar_nav_at(lx: i32, ly: i32, lw: i32) -> Option<i8> {
+    if !(10..34).contains(&ly) {
+        return None;
+    }
+    if (12..38).contains(&lx) {
+        Some(-1)
+    } else if lx >= lw - 38 && lx < lw - 12 {
+        Some(1)
+    } else if lx >= lw - 92 && lx < lw - 44 {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+fn volume_slider_percent(lx: i32, lw: i32) -> u8 {
+    let track_x = 56;
+    let track_w = (lw - 72).max(80);
+    let frac = ((lx - track_x) as f32 / track_w as f32).clamp(0.0, 1.0);
+    (frac * 150.0).round().clamp(0.0, 150.0) as u8
+}
+
 fn menu_item_at(y: i32, count: usize) -> Option<usize> {
     if y < 38 {
         return None;
@@ -722,14 +992,21 @@ fn menu_item_at(y: i32, count: usize) -> Option<usize> {
     (idx < count).then_some(idx)
 }
 
-fn popup_dimensions(view: &PopupView) -> (u16, u16) {
-    match view {
+fn popup_dimensions(view: &PopupView, scale: f32, composited: bool) -> (u16, u16) {
+    let (lw, lh): (i32, i32) = match view {
         PopupView::Launcher { .. } => (440, 404),
         PopupView::WindowMenu { .. } => (232, 258),
-        PopupView::Calendar => (256, 260),
+        PopupView::Calendar { .. } => (294, 310),
+        PopupView::VolumePopup { .. } => (270, 232),
+        PopupView::SysMonPopup => (300, 266),
+        PopupView::NetworkPopup => (260, 156),
         PopupView::PowerMenu { .. } => (224, 258),
-        PopupView::BarMenu { .. } => (236, 228),
-    }
+        PopupView::BarMenu { .. } => (256, 318),
+    };
+    let pad = if composited { POPUP_SHADOW_PAD * 2 } else { 0 };
+    let w = ((lw as f32 * scale).round() as i32 + pad) as u16;
+    let h = ((lh as f32 * scale).round() as i32 + pad) as u16;
+    (w, h)
 }
 
 fn run_session_action(candidates: &[(&str, &[&str])]) {
@@ -747,7 +1024,7 @@ fn run_session_action(candidates: &[(&str, &[&str])]) {
     }
 }
 
-/// Apply a popup action targeting an EWMH window (including fixed Next Workspace wrap-around!).
+/// Apply a popup action targeting an EWMH window (including Next Workspace wrap-around).
 pub fn execute_window_action<C: Connection>(
     conn: &C,
     root: Window,

@@ -1312,7 +1312,7 @@ checksum = "b6aa7f1a21ff270100763253ce249fb77ec7838eb9cf1607f9ce5c900478484e"
 
 [[package]]
 name = "sp-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anstream 0.6.21",
  "anyhow",
@@ -1320,6 +1320,7 @@ dependencies = [
  "ctrlc",
  "indicatif",
  "owo-colors",
+ "rustix",
  "serde",
  "serde_json",
  "sp-core",
@@ -1330,7 +1331,7 @@ dependencies = [
 
 [[package]]
 name = "sp-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1342,7 +1343,7 @@ dependencies = [
 
 [[package]]
 name = "sp-panel"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1354,6 +1355,7 @@ dependencies = [
  "sp-core",
  "tempfile",
  "tiny-skia",
+ "toml",
  "tracing",
  "x11rb",
  "zbus",

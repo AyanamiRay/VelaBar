@@ -1,9 +1,10 @@
-//! Reusable, smooth-gliding X11 Hover Tooltip window.
+//! Reusable, refresh-rate-independent smooth-gliding X11 Hover Tooltip window.
 //!
-//! - 200ms hover debounce prevents noisy flicker when crossing the taskbar.
-//! - Once visible, moving horizontally between taskbar buttons smoothly glides
-//!   the tooltip `x` position at 60fps without unmapping or recreating the window.
-//! - Pre-renders before `map_window` to eliminate first-frame black flash.
+//! v0.3.0 upgrades:
+//! - Frame-rate independent exponential decay (`1 - exp(-k * dt)`) — silky on 60/120/144/240Hz!
+//! - Smooth 75ms cubic fade/slide-out exit animation instead of instant snap-disappear!
+//! - Automatically frees offscreen `tooltip_pixmap` once hidden!
+//! - HiDPI scaling + composited soft drop-shadow margin.
 
 use std::time::{Duration, Instant};
 
@@ -19,12 +20,14 @@ use x11rb::wrapper::ConnectionExt as WrapperExt;
 use crate::atoms::Atoms;
 use crate::ewmh::MonitorGeometry;
 use crate::layout::HitTarget;
-use crate::render::Renderer;
+use crate::render::{Renderer, POPUP_SHADOW_PAD};
 use crate::theme::Theme;
 use crate::visual::WindowVisual;
 
 const DEBOUNCE: Duration = Duration::from_millis(200);
 const POP_IN_MS: f32 = 110.0;
+const FADE_OUT_MS: f32 = 75.0;
+const GLIDE_RATE: f32 = 24.0;
 
 /// Content displayed inside the hover tooltip.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +41,7 @@ pub struct TooltipController {
     window: Option<Window>,
     gc: Option<Gcontext>,
     visible: bool,
+    closing_at: Option<Instant>,
     pending_target: Option<(usize, HitTarget, Instant)>,
     active_target: Option<(usize, HitTarget)>,
     content: Option<TooltipContent>,
@@ -46,6 +50,7 @@ pub struct TooltipController {
     anchor_y: i32,
     width: u16,
     height: u16,
+    scale: f32,
     shown_at: Instant,
     position: PanelPosition,
     dirty: bool,
@@ -64,6 +69,7 @@ impl TooltipController {
             window: None,
             gc: None,
             visible: false,
+            closing_at: None,
             pending_target: None,
             active_target: None,
             content: None,
@@ -72,6 +78,7 @@ impl TooltipController {
             anchor_y: 0,
             width: 160,
             height: 36,
+            scale: 1.0,
             shown_at: Instant::now(),
             position: PanelPosition::Bottom,
             dirty: false,
@@ -88,7 +95,10 @@ impl TooltipController {
         if !self.visible || !animations_enabled {
             return false;
         }
-        let sliding_x = (self.current_x - self.target_x).abs() > 0.6;
+        if self.closing_at.is_some() {
+            return true;
+        }
+        let sliding_x = (self.current_x - self.target_x).abs() > 0.5;
         let popping_in = (self.shown_at.elapsed().as_secs_f32() * 1000.0) < POP_IN_MS;
         sliding_x || popping_in
     }
@@ -117,6 +127,8 @@ impl TooltipController {
         position: PanelPosition,
         bar_height: u16,
         floating: bool,
+        scale: f32,
+        composited: bool,
     ) {
         if !enabled || popup_open {
             self.pending_target = None;
@@ -130,13 +142,16 @@ impl TooltipController {
             return;
         };
 
-        let (w, h) = measure_tooltip(&content);
+        self.closing_at = None;
+        self.scale = scale;
+        let (w, h) = measure_tooltip(&content, scale, composited);
+        let shadow_pad = if composited { POPUP_SHADOW_PAD } else { 0 };
         let desired_x = (anchor_center_x - i32::from(w) / 2)
-            .clamp(mon.x + 6, mon.x + i32::from(mon.width) - i32::from(w) - 6) as f32;
+            .clamp(mon.x + 2, mon.x + i32::from(mon.width) - i32::from(w) - 2) as f32;
         let (_, bar_y, _) = mon.bar_geometry(position, bar_height, floating);
         let y = match position {
-            PanelPosition::Top => bar_y + i32::from(bar_height) + 6,
-            PanelPosition::Bottom => bar_y - i32::from(h) - 6,
+            PanelPosition::Top => bar_y + i32::from(bar_height) + 6 - shadow_pad,
+            PanelPosition::Bottom => bar_y - i32::from(h) - 6 + shadow_pad,
         };
 
         self.position = position;
@@ -172,20 +187,22 @@ impl TooltipController {
         self.target_x = desired_x;
     }
 
-    /// Hide tooltip immediately (e.g. when mouse leaves the taskbar or user clicks).
-    pub fn hide<C: Connection>(&mut self, conn: &C) {
+    /// Hide tooltip immediately (e.g. when user clicks to open a popup) and release pixmap.
+    pub fn hide<C: Connection>(&mut self, conn: &C, renderer: &mut Renderer) {
         self.pending_target = None;
         self.active_target = None;
+        self.closing_at = None;
         if self.visible {
             if let Some(win) = self.window {
                 let _ = conn.unmap_window(win);
                 let _ = conn.flush();
             }
             self.visible = false;
+            renderer.release_tooltip_buffer();
         }
     }
 
-    /// Advance debounce & 60fps glide/pop-in animation, rendering & configuring the X11 window.
+    /// Advance debounce & high-refresh dt-independent glide/pop-in/fade-out animation.
     #[allow(clippy::too_many_arguments)]
     pub fn tick<C: Connection>(
         &mut self,
@@ -197,10 +214,50 @@ impl TooltipController {
         theme: &Theme,
         font_size: u16,
         animations: bool,
+        dt_secs: f32,
     ) -> Result<()> {
+        // Handle smooth 75ms fade-out when pointer leaves taskbar
         if self.active_target.is_none() {
-            if self.visible {
-                self.hide(conn);
+            if !self.visible {
+                return Ok(());
+            }
+            if !animations || !visual.composited {
+                self.hide(conn, renderer);
+                return Ok(());
+            }
+            let started = *self.closing_at.get_or_insert_with(Instant::now);
+            let t = ((started.elapsed().as_secs_f32() * 1000.0) / FADE_OUT_MS).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                self.hide(conn, renderer);
+                return Ok(());
+            }
+            if let (Some(win), Some(gc), Some(content)) = (self.window, self.gc, self.content.as_ref()) {
+                let ease_out = (1.0 - t).powi(2);
+                let slide = (t * 5.0).round() as i32;
+                let render_y = match self.position {
+                    PanelPosition::Top => self.anchor_y - slide,
+                    PanelPosition::Bottom => self.anchor_y + slide,
+                };
+                let _ = conn.configure_window(
+                    win,
+                    &ConfigureWindowAux::new()
+                        .x(self.current_x.round() as i32)
+                        .y(render_y),
+                );
+                let _ = renderer.render_and_blit_tooltip(
+                    conn,
+                    win,
+                    gc,
+                    visual,
+                    self.width,
+                    self.height,
+                    self.scale,
+                    &content.title,
+                    content.subtitle.as_deref(),
+                    theme,
+                    font_size,
+                    ease_out,
+                );
             }
             return Ok(());
         }
@@ -228,12 +285,13 @@ impl TooltipController {
             return Ok(());
         };
 
-        // Smooth horizontal glide interpolation
+        // Frame-rate independent exponential horizontal glide (`1 - exp(-k * dt)`)
         let mut geom_changed = false;
         if animations {
             let dx = self.target_x - self.current_x;
-            if dx.abs() > 0.6 {
-                self.current_x += dx * 0.34;
+            if dx.abs() > 0.5 {
+                let factor = 1.0 - (-GLIDE_RATE * dt_secs).exp();
+                self.current_x += dx * factor;
                 geom_changed = true;
             } else if self.current_x != self.target_x {
                 self.current_x = self.target_x;
@@ -251,7 +309,7 @@ impl TooltipController {
             1.0
         };
         let ease = 1.0 - (1.0 - progress).powi(3);
-        let slide = ((1.0 - ease) * 8.0).round() as i32;
+        let slide = ((1.0 - ease) * 8.0 * self.scale).round() as i32;
         let render_y = match self.position {
             PanelPosition::Top => self.anchor_y - slide,
             PanelPosition::Bottom => self.anchor_y + slide,
@@ -276,7 +334,6 @@ impl TooltipController {
         }
 
         if needs_map {
-            // Map and paint immediately in the same flush to avoid black flash
             conn.map_window(win)?;
             self.visible = true;
             self.dirty = true;
@@ -291,6 +348,7 @@ impl TooltipController {
                 visual,
                 self.width,
                 self.height,
+                self.scale,
                 &content.title,
                 content.subtitle.as_deref(),
                 theme,
@@ -363,12 +421,16 @@ impl TooltipController {
     }
 }
 
-fn measure_tooltip(content: &TooltipContent) -> (u16, u16) {
+fn measure_tooltip(content: &TooltipContent, scale: f32, composited: bool) -> (u16, u16) {
+    let s = scale.clamp(0.75, 3.0);
+    let pad = if composited { POPUP_SHADOW_PAD * 2 } else { 0 };
     let title_cols = visual_cols(&content.title);
     let sub_cols = content.subtitle.as_deref().map_or(0, visual_cols);
     let max_cols = title_cols.max(sub_cols);
-    let w = (max_cols * 8 + 26).clamp(110, 360) as u16;
-    let h = if content.subtitle.is_some() { 46 } else { 30 };
+    let base_w = ((max_cols * 8 + 26) as f32 * s).round() as i32;
+    let w = (base_w.clamp((110.0 * s) as i32, (360.0 * s) as i32) + pad) as u16;
+    let base_h = if content.subtitle.is_some() { 46.0 } else { 30.0 };
+    let h = ((base_h * s).round() as i32 + pad) as u16;
     (w, h)
 }
 
@@ -385,7 +447,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn measure_tooltip_handles_cjk_and_subtitle() {
+    fn measure_tooltip_handles_cjk_subtitle_and_hidpi() {
         let one_line = TooltipContent {
             title: "Firefox".into(),
             subtitle: None,
@@ -394,9 +456,11 @@ mod tests {
             title: "火狐浏览器 — Debian 开发者文档".into(),
             subtitle: Some("Firefox · Workspace 2".into()),
         };
-        assert_eq!(measure_tooltip(&one_line).1, 30);
-        let (w, h) = measure_tooltip(&two_line);
+        assert_eq!(measure_tooltip(&one_line, 1.0, false).1, 30);
+        let (w, h) = measure_tooltip(&two_line, 1.0, false);
         assert_eq!(h, 46);
         assert!((200..=360).contains(&w), "width={w}");
+        // Composited adds shadow pad on all sides
+        assert_eq!(measure_tooltip(&one_line, 1.0, true).1, 30 + POPUP_SHADOW_PAD as u16 * 2);
     }
 }
