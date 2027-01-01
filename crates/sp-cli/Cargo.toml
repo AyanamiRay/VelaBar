@@ -3,7 +3,9 @@ name = "sp-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Unified CLI (`smooth-panel` / `sp`) for managing the Debian taskbar, daemon supervision, settings, autostart, and gnome-panel replacement"
+authors.workspace = true
+repository.workspace = true
+description.workspace = true
 
 [[bin]]
 name = "smooth-panel"

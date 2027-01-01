@@ -6,6 +6,7 @@
 //! - Sends `SIGTERM`, waits up to `grace`, then `SIGKILL`s any survivors.
 //! - Treats zombie processes (`Z`) as dead so `sp down` never hangs on unreaped children.
 
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 

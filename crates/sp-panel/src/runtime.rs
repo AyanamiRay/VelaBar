@@ -1,15 +1,19 @@
 //! Main X11 panel runtime: dock window lifecycle, event loop, Unix IPC server,
 //! live hot-reload, RandR hotplug, XEmbed tray, and clean shutdown.
 
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::Result;
 use chrono::Local;
 use sp_core::desktop_entry::{self, DesktopApp};
+#[cfg(unix)]
 use sp_core::ipc::{IpcRequest, IpcResponse, PanelStatus};
 use sp_core::paths::AppPaths;
 use sp_core::settings::{PanelConfig, Resolver};
