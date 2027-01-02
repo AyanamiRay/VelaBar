@@ -632,8 +632,8 @@ impl WaylandSurfaceApp for KoraAiWaylandApp {
         );
 
         canvas.draw_ui_glyph(
-            UiGlyph::SparkleAi,
-            Rect::new(sc(16), sc(16), sc(22), sc(22)),
+            UiGlyph::KoraMark,
+            Rect::new(sc(16), sc(15), sc(24), sc(24)),
             self.theme.accent_start,
         );
         let turns = self.conversation.len() / 2;

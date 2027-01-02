@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${KORA_VERSION:-0.5.0}"
+VERSION="${KORA_VERSION:-0.5.1}"
 ARCH="${DEB_ARCH:-$(dpkg --print-architecture 2>/dev/null || echo amd64)}"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist}"
@@ -113,6 +113,9 @@ for desktop in kora-bar.desktop kora-shot.desktop io.kora.KoraShell.desktop kora
     install -Dm644 "$ROOT_DIR/packaging/debian/$desktop" "$STAGE/usr/share/applications/$desktop"
 done
 install -Dm644 "$ROOT_DIR/packaging/debian/kora.svg" "$STAGE/usr/share/icons/hicolor/scalable/apps/kora.svg"
+for icon_alias in io.kora.KoraShell.svg kora-bar.svg kora-shell.svg kora-launch.svg kora-shot.svg kora-ai.svg; do
+    ln -sf kora.svg "$STAGE/usr/share/icons/hicolor/scalable/apps/$icon_alias"
+done
 
 # Graded systemd --user units
 for unit in kora-desktop.target kora-daemon.service kora-bar.service kora-wall.service kora-polkit.service kora-lock.service; do

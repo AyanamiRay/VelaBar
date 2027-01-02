@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="packaging/debian/kora.svg" width="72" height="72" alt="Kora Desktop Ecosystem" />
+</p>
+
 # Kora Desktop Ecosystem
 
 > A pure-Wayland, native Rust desktop shell, terminal emulator, SSH/SFTP operations workbench, and privacy-first AI ecosystem built for **KDE Plasma 6 (KWin Wayland)**, **Hyprland**, and **Sway**.
@@ -10,7 +14,7 @@
 
 ## Highlights
 
-- **Zero X11, Zero GTK/Qt, Zero C `libxkbcommon` / `libpam`**: Built purely on Wayland protocols (`smithay-client-toolkit` without C `xkbcommon`, `kbvm` pure-Rust keymaps, `swash` direct alpha slab, `kora-draw` premultiplied `ARGB8888` software renderer). Every Debian `.deb` package depends solely on **`libc6`**.
+- **Zero X11, Zero GTK/Qt, Zero C `libxkbcommon` / `libpam`**: Built purely on Wayland wire protocols (`wayland-client` + `calloop`, `kbvm` pure-Rust keymaps, `swash` direct alpha slab, `kora-draw` premultiplied `ARGB8888` software renderer) shipped as a **single ~2.8 MiB shared-page Multicall `.deb` (`Depends: libc6`)**.
 - **Strict Memory Safety Boundary**: All 11 business crates and all 12 applications enforce `#![forbid(unsafe_code)]`. All OS-level syscalls (`mmap`, `mlock` + `MADV_DONTDUMP`, `madvise(MADV_DONTNEED)`, `malloc_trim`, sealed `memfd`, PTY `setsid`/`TIOCSCTTY`) are isolated in `< 150` LOC inside `crates/kora-sys`.
 - **Natural Zero-Waste Performance**:
   - **Display-Diff `0 Hz` idle rendering** on `KoraBar` (zero redundant frames when nothing visibly changes).

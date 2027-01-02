@@ -75,8 +75,14 @@ pub fn render_bar_if_dirty(
         }
     }
 
-    // Left island: Workspaces + SSH count badge
+    // Left island: Unified Kora Brand Mark (launcher trigger) + Workspaces + SSH count badge
     let mut lx = layout.left_island.x + 8;
+    canvas.draw_ui_glyph(
+        UiGlyph::KoraMark,
+        Rect::new(lx, (h as i32 - 20) / 2, 20, 20),
+        tokens.accent_start,
+    );
+    lx += 26;
     for (ws_label, active) in &model.workspaces {
         let pill_w = 24;
         let pill_rect = Rect::new(lx, 6, pill_w, layout.left_island.h - 8);

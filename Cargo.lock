@@ -987,7 +987,7 @@ dependencies = [
 
 [[package]]
 name = "klk-sys"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "kora-sys",
  "zeroize",
@@ -995,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "kora-ai"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1019,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "kora-bar"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1041,7 +1041,7 @@ dependencies = [
 
 [[package]]
 name = "kora-clip"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1053,7 +1053,7 @@ dependencies = [
 
 [[package]]
 name = "kora-ctl"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1082,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "kora-draw"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "kora-sys",
@@ -1096,14 +1096,14 @@ dependencies = [
 
 [[package]]
 name = "kora-input"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "zeroize",
 ]
 
 [[package]]
 name = "kora-ipc"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "kora-theme",
@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "kora-kit"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "kora-draw",
  "kora-input",
@@ -1130,7 +1130,7 @@ dependencies = [
 
 [[package]]
 name = "kora-launch"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1151,7 +1151,7 @@ dependencies = [
 
 [[package]]
 name = "kora-lock"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1169,7 +1169,7 @@ dependencies = [
 
 [[package]]
 name = "kora-notify"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1185,7 +1185,7 @@ dependencies = [
 
 [[package]]
 name = "kora-osd"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1199,7 +1199,7 @@ dependencies = [
 
 [[package]]
 name = "kora-polkit"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1216,14 +1216,14 @@ dependencies = [
 
 [[package]]
 name = "kora-redact"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "regex-lite",
 ]
 
 [[package]]
 name = "kora-shell"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1247,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "kora-shot"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1264,7 +1264,7 @@ dependencies = [
 
 [[package]]
 name = "kora-ssh"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "kora-ipc",
@@ -1282,7 +1282,7 @@ dependencies = [
 
 [[package]]
 name = "kora-sys"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "memmap2",
  "rustix",
@@ -1291,7 +1291,7 @@ dependencies = [
 
 [[package]]
 name = "kora-theme"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "kora-vault"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1319,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "kora-vt"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "bitflags 2.13.4",
  "lz4_flex",
@@ -1328,7 +1328,7 @@ dependencies = [
 
 [[package]]
 name = "kora-wall"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1343,7 +1343,7 @@ dependencies = [
 
 [[package]]
 name = "kora-wl"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "calloop",

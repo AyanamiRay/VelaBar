@@ -1,5 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect x="4" y="4" width="56" height="56" rx="14" fill="#0f172a"/>
-  <rect x="8" y="8" width="48" height="48" rx="10" fill="none" stroke="#38bdf8" stroke-width="2.5"/>
-  <path d="M22 18 V46 M22 32 L40 18 M28 28 L42 46" stroke="#38bdf8" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="kora-brand-grad" x1="3" y1="3" x2="33" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="52%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+  </defs>
+  <path d="M24.51 4.49 L32.62 14.66 L29.73 27.35 L18 33 L6.27 27.35 L3.38 14.66 L11.49 4.49 Z" stroke="url(#kora-brand-grad)" stroke-width="2.15" stroke-linejoin="round"/>
+  <path d="M18 12.4 L22.38 14.51 L23.46 19.25 L20.43 23.05 L15.57 23.05 L12.54 19.25 L13.62 14.51 Z" stroke="url(#kora-brand-grad)" stroke-width="1.85" stroke-linejoin="round"/>
+  <path d="M18 12.4 Q18.16 5.9 24.51 4.49 M22.38 14.51 Q27.56 10.59 32.62 14.66 M23.46 19.25 Q29.76 20.85 29.73 27.35 M20.43 23.05 Q23.1 28.97 18 33 M15.57 23.05 Q12.6 28.83 6.27 27.35 M12.54 19.25 Q6.17 20.53 3.38 14.66 M13.62 14.51 Q8.64 10.33 11.49 4.49" stroke="url(#kora-brand-grad)" stroke-width="2.05" stroke-linecap="round"/>
 </svg>

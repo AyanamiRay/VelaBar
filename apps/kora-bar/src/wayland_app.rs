@@ -325,8 +325,11 @@ impl WaylandSurfaceApp for KoraBarWaylandApp {
                 let model = self.build_model(self.last_width, self.last_height);
                 let layout = BarLayout::compute(&self.cfg, self.last_width, &model);
                 if button == 272 {
-                    let ws_start = layout.left_island.x + 8;
-                    if px >= ws_start && px < layout.left_island.right() {
+                    let brand_start = layout.left_island.x + 6;
+                    let ws_start = layout.left_island.x + 34;
+                    if px >= brand_start && px < ws_start {
+                        let _ = crate::spawn::spawn_decoupled_app("kora-launch", &["open".into()]);
+                    } else if px >= ws_start && px < layout.left_island.right() {
                         let ws_idx = ((px - ws_start) / 28) as usize;
                         if let Some(ws) = self.workspaces.get(ws_idx) {
                             cmds.push(SurfaceCommand::ActivateWorkspace(ws.id.clone()));

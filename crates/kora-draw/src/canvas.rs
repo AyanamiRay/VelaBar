@@ -25,6 +25,7 @@ const BAYER_4X4: [[i16; 4]; 4] = [
 /// Built-in crisp `1.75px` geometric vector UI glyphs (zero Nerd Font dependency!).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiGlyph {
+    KoraMark,
     Search,
     Lock,
     Volume,
@@ -240,6 +241,68 @@ impl<'a> Canvas<'a> {
         let cy = rect.y as f32 + rect.h as f32 * 0.5;
         let r = (rect.w.min(rect.h) as f32 * 0.36).max(3.5);
         match glyph {
+            UiGlyph::KoraMark => {
+                // Unified Kora heptagonal vortex emblem (`36x36` coordinate system from BrandMark)
+                const OUTER: [(f32, f32); 7] = [
+                    (24.51, 4.49),
+                    (32.62, 14.66),
+                    (29.73, 27.35),
+                    (18.0, 33.0),
+                    (6.27, 27.35),
+                    (3.38, 14.66),
+                    (11.49, 4.49),
+                ];
+                const INNER: [(f32, f32); 7] = [
+                    (18.0, 12.4),
+                    (22.38, 14.51),
+                    (23.46, 19.25),
+                    (20.43, 23.05),
+                    (15.57, 23.05),
+                    (12.54, 19.25),
+                    (13.62, 14.51),
+                ];
+                const CTRL: [(f32, f32); 7] = [
+                    (18.16, 5.9),
+                    (27.56, 10.59),
+                    (29.76, 20.85),
+                    (23.1, 28.97),
+                    (12.6, 28.83),
+                    (6.17, 20.53),
+                    (8.64, 10.33),
+                ];
+                let side = rect.w.min(rect.h).max(8) as f32;
+                let ox = rect.x as f32 + (rect.w as f32 - side) * 0.5;
+                let oy = rect.y as f32 + (rect.h as f32 - side) * 0.5;
+                let map = |pt: (f32, f32)| -> (f32, f32) {
+                    (ox + pt.0 * (side / 36.0), oy + pt.1 * (side / 36.0))
+                };
+                let t_outer = (2.15 * side / 36.0).max(1.1);
+                let t_inner = (1.85 * side / 36.0).max(1.0);
+                let t_arc = (2.05 * side / 36.0).max(1.05);
+                for i in 0..7 {
+                    let (ax, ay) = map(OUTER[i]);
+                    let (bx, by) = map(OUTER[(i + 1) % 7]);
+                    self.stroke_line(ax, ay, bx, by, t_outer, rgba);
+
+                    let (ix, iy) = map(INNER[i]);
+                    let (jx, jy) = map(INNER[(i + 1) % 7]);
+                    self.stroke_line(ix, iy, jx, jy, t_inner, rgba);
+
+                    // 4-segment quadratic Bezier spiral arc from INNER[i] via CTRL[i] to OUTER[i]
+                    let p0 = map(INNER[i]);
+                    let p1 = map(CTRL[i]);
+                    let p2 = map(OUTER[i]);
+                    let mut prev = p0;
+                    for step in 1..=4 {
+                        let t = step as f32 * 0.25;
+                        let inv = 1.0 - t;
+                        let nx = inv * inv * p0.0 + 2.0 * inv * t * p1.0 + t * t * p2.0;
+                        let ny = inv * inv * p0.1 + 2.0 * inv * t * p1.1 + t * t * p2.1;
+                        self.stroke_line(prev.0, prev.1, nx, ny, t_arc, rgba);
+                        prev = (nx, ny);
+                    }
+                }
+            }
             UiGlyph::Search => {
                 self.stroke_circle(cx - r * 0.15, cy - r * 0.15, r * 0.62, 1.75, rgba);
                 self.stroke_line(
@@ -543,6 +606,7 @@ mod tests {
             corners: &table,
         };
         c.draw_ui_glyph(UiGlyph::SparkleAi, Rect::new(4, 4, 24, 24), [56, 189, 248, 255]);
+        c.draw_ui_glyph(UiGlyph::KoraMark, Rect::new(2, 2, 28, 28), [99, 102, 241, 255]);
         assert!(buf.iter().any(|&b| b > 0));
     }
 }

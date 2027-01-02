@@ -312,7 +312,7 @@ impl WaylandSurfaceApp for KoraLaunchWaylandApp {
             None,
             Some(self.theme.accent_start),
         );
-        canvas.draw_ui_glyph(UiGlyph::Search, Rect::new(24, 28, 20, 20), self.theme.accent_start);
+        canvas.draw_ui_glyph(UiGlyph::KoraMark, Rect::new(22, 26, 24, 24), self.theme.accent_start);
         let shown = if self.input.is_empty() {
             "Search apps, @host, :clip, /win, =calc, ?ai, >power...".to_string()
         } else {
