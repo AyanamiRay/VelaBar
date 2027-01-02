@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 bitflags.workspace = true
-kora-sys.workspace = true
 lz4_flex.workspace = true
 serde.workspace = true
+
+[lints]
+workspace = true

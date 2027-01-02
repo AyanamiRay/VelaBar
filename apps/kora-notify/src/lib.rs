@@ -1,5 +1,5 @@
 //! KoraNotify (`kora-notify` / `kntf`) — Pure-Rust `org.freedesktop.Notifications` v1.2
-//! daemon & embeddable library module for `kora-daemon`.
+//! daemon, live top-right `Top` layer Wayland toast renderer, & embeddable `kora-daemon` module.
 //!
 //! Features:
 //! - Strict Freedesktop HTML subset sanitizer (`<b>`, `<i>`, `<u>`, `<a href>`) stripping
@@ -10,12 +10,22 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cli;
 pub mod dbus;
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use kora_wl::ShmBufferSlot;
+use kora_draw::canvas::{CornerMaskTable, UiGlyph};
+use kora_draw::font_cache::MappedFontSet;
+use kora_draw::glyph_atlas::GlyphAtlas;
+use kora_draw::Rect;
+use kora_theme::palette::{KoraTheme, ThemeMode};
+use kora_theme::paths::KoraPaths;
+use kora_wl::{
+    LayerAnchor, LayerKind, ShmBufferSlot, SurfaceCommand, SurfaceEvent, SurfaceRole,
+    WaylandSurfaceApp,
+};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_HISTORY: usize = 50;
@@ -157,11 +167,28 @@ impl NotificationCenter {
         }
         self.active.retain(|(item, created)| {
             item.urgency == Urgency::Critical
-                || now.duration_since(*created) < Duration::from_millis(u64::from(item.expire_timeout_ms))
+                || now.saturating_duration_since(*created)
+                    < Duration::from_millis(u64::from(item.expire_timeout_ms))
         });
         if self.active.is_empty() && self.shm.is_mapped() {
             self.shm.release_on_hide();
         }
+    }
+
+    /// Compute exact duration until the next active notification expires (`None` => `0 Hz` sleep).
+    #[must_use]
+    pub fn next_expiry(&self, now: Instant) -> Option<Duration> {
+        if self.hover_paused {
+            return None;
+        }
+        self.active
+            .iter()
+            .filter(|(item, _)| item.urgency != Urgency::Critical)
+            .map(|(item, created)| {
+                let ttl = Duration::from_millis(u64::from(item.expire_timeout_ms));
+                ttl.saturating_sub(now.saturating_duration_since(*created))
+            })
+            .min()
     }
 
     pub fn dismiss(&mut self, id: u32) {
@@ -177,8 +204,150 @@ impl NotificationCenter {
     }
 
     #[must_use]
+    pub fn active_items(&self) -> Vec<NotificationItem> {
+        self.active.iter().map(|(i, _)| i.clone()).collect()
+    }
+
+    #[must_use]
     pub fn history(&self) -> &VecDeque<NotificationItem> {
         &self.history
+    }
+}
+
+/// Live top-right `Top`-layer Wayland notification toast with hover-pause, click-to-dismiss,
+/// HiDPI scaling, and guaranteed `0 SHM` release upon expiry.
+pub struct NotifyWaylandToast {
+    item: NotificationItem,
+    remaining_ms: u64,
+    last_tick: Instant,
+    hovered: bool,
+    atlas: GlyphAtlas,
+    corners: CornerMaskTable,
+    theme: KoraTheme,
+}
+
+impl NotifyWaylandToast {
+    pub fn new(paths: &KoraPaths, item: NotificationItem, theme: KoraTheme) -> Self {
+        let fonts = MappedFontSet::load_or_discover(&paths.font_cache_file(), "Inter");
+        let ttl = if item.expire_timeout_ms == 0 {
+            5000
+        } else {
+            item.expire_timeout_ms
+        };
+        Self {
+            item,
+            remaining_ms: u64::from(ttl),
+            last_tick: Instant::now(),
+            hovered: false,
+            atlas: GlyphAtlas::new(fonts),
+            corners: CornerMaskTable::new(),
+            theme,
+        }
+    }
+
+    #[must_use]
+    pub fn default_theme() -> KoraTheme {
+        KoraTheme::for_mode(ThemeMode::Dark)
+    }
+
+    #[must_use]
+    pub fn surface_role() -> SurfaceRole {
+        SurfaceRole::Layer {
+            namespace: "kora-notify".into(),
+            layer: LayerKind::Top,
+            anchor: LayerAnchor::TOP_RIGHT,
+            width: 360,
+            height: 88,
+            exclusive_zone: 0,
+            exclusive_keyboard: false,
+            click_through: false,
+            request_blur: true,
+        }
+    }
+}
+
+impl WaylandSurfaceApp for NotifyWaylandToast {
+    fn on_event(&mut self, ev: SurfaceEvent, cmds: &mut Vec<SurfaceCommand>) {
+        match ev {
+            SurfaceEvent::Configured { .. } => cmds.push(SurfaceCommand::Redraw),
+            SurfaceEvent::PointerMove { x, y } => {
+                self.hovered = x >= 0.0 && y >= 0.0;
+            }
+            SurfaceEvent::PointerButton { pressed: true, .. } | SurfaceEvent::CloseRequested => {
+                cmds.push(SurfaceCommand::HideAndReleaseShm);
+                cmds.push(SurfaceCommand::Exit);
+            }
+            _ => {}
+        }
+    }
+
+    fn on_tick(&mut self, now: Instant, cmds: &mut Vec<SurfaceCommand>) {
+        let dt = now.saturating_duration_since(self.last_tick).as_millis() as u64;
+        self.last_tick = now;
+        if !self.hovered && self.item.urgency != Urgency::Critical {
+            self.remaining_ms = self.remaining_ms.saturating_sub(dt);
+            if self.remaining_ms == 0 {
+                cmds.push(SurfaceCommand::HideAndReleaseShm);
+                cmds.push(SurfaceCommand::Exit);
+            }
+        }
+    }
+
+    fn tick_interval(&self) -> Option<Duration> {
+        if self.item.urgency == Urgency::Critical {
+            None
+        } else {
+            Some(Duration::from_millis(250))
+        }
+    }
+
+    fn render(&mut self, slot: &mut ShmBufferSlot, width: u32, height: u32, scale_120: u32) -> bool {
+        slot.ensure_size(width, height);
+        let s = (scale_120.max(60) as f32) / 120.0;
+        let sc = |v: i32| ((v as f32) * s).round() as i32;
+        let (w, h) = (width as i32, height as i32);
+        let mut canvas = slot.canvas(&self.corners);
+        canvas.clear_rect(Rect::new(0, 0, w, h), [0, 0, 0, 0]);
+        let border = match self.item.urgency {
+            Urgency::Critical => self.theme.danger,
+            Urgency::Normal => self.theme.accent_start,
+            Urgency::Low => self.theme.border,
+        };
+        canvas.draw_elevated_pill(
+            Rect::new(sc(6), sc(6), (w - sc(12)).max(40), (h - sc(12)).max(32)),
+            sc(12),
+            self.theme.popup_bg,
+            Some(self.theme.specular_top),
+            Some(border),
+        );
+        canvas.draw_ui_glyph(
+            UiGlyph::Bell,
+            Rect::new(sc(18), sc(18), sc(20), sc(20)),
+            border,
+        );
+        let title = format!("{} · {}", self.item.app_name, self.item.summary);
+        canvas.draw_text_faded(
+            &mut self.atlas,
+            &title,
+            sc(46),
+            sc(33),
+            (w - sc(64)).max(32),
+            13.5 * s,
+            self.theme.text_primary,
+        );
+        if !self.item.body.is_empty() {
+            canvas.draw_text_faded(
+                &mut self.atlas,
+                &self.item.body,
+                sc(18),
+                sc(60),
+                (w - sc(36)).max(32),
+                12.5 * s,
+                self.theme.text_muted,
+            );
+        }
+        slot.mark_damage(Rect::new(0, 0, w, h));
+        true
     }
 }
 
@@ -188,7 +357,8 @@ mod tests {
 
     #[test]
     fn sanitizer_strips_scripts_and_screencast_enforces_auto_dnd_and_zero_shm() {
-        let clean = sanitize_notification_body("<b>Build</b> <script>alert(1)</script>done &amp; ok");
+        let clean =
+            sanitize_notification_body("<b>Build</b> <script>alert(1)</script>done &amp; ok");
         assert_eq!(clean, "Build done & ok");
 
         let t0 = Instant::now();
@@ -197,6 +367,7 @@ mod tests {
         let (_, shown_normal) = nc.notify("mail", "Private OTP", "123456", Urgency::Normal, 3000, t0);
         assert!(!shown_normal);
         assert_eq!(nc.shm.byte_len(), 0);
+        assert_eq!(nc.next_expiry(t0), None);
 
         // Critical notification still breaks through, then releases SHM when dismissed
         let (cid, shown_crit) = nc.notify("sys", "Battery 5%", "Plug in", Urgency::Critical, 5000, t0);

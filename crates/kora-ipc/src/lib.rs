@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{bail, Context, Result};
 use kora_theme::i18n::Lang;
 use kora_theme::palette::ThemeMode;
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
 use rustix::net::sockopt;
 use serde::{Deserialize, Serialize};
 
@@ -147,6 +149,8 @@ pub enum BusMessage {
     /// Broadcast unified theme / accent / language changes (`kora-theme` + `KoraWall`).
     AppearanceSync {
         theme: ThemeMode,
+        #[serde(default)]
+        theme_name: String,
         lang: Lang,
         accent_start: [u8; 4],
         accent_end: [u8; 4],
@@ -225,6 +229,8 @@ pub enum BusMessage {
     /// Current hub state snapshot so reconnecting clients converge immediately.
     StateSnapshot {
         theme: ThemeMode,
+        #[serde(default)]
+        theme_name: String,
         lang: Lang,
         accent_start: [u8; 4],
         accent_end: [u8; 4],
@@ -337,6 +343,7 @@ pub fn read_frame<R: Read>(reader: &mut BufReader<R>) -> Result<Option<BusEnvelo
 #[derive(Debug, Clone)]
 pub struct HubState {
     pub theme: ThemeMode,
+    pub theme_name: String,
     pub lang: Lang,
     pub accent_start: [u8; 4],
     pub accent_end: [u8; 4],
@@ -352,6 +359,7 @@ impl Default for HubState {
     fn default() -> Self {
         Self {
             theme: ThemeMode::Dark,
+            theme_name: "kora_dark".into(),
             lang: Lang::En,
             accent_start: [56, 189, 248, 255],
             accent_end: [129, 140, 248, 255],
@@ -421,6 +429,21 @@ impl KoraBusHub {
     #[must_use]
     pub fn socket_path(&self) -> &Path {
         &self.socket_path
+    }
+
+    /// Block with `0 Hz` idle wakeups in kernel `poll()` until either an incoming IPC client
+    /// connects on `bus.sock` or `timeout` elapses (interrupted syscalls return `Ok(false)`).
+    pub fn wait_for_event(&self, timeout: Option<Duration>) -> Result<bool> {
+        let mut fds = [PollFd::new(&self.listener, PollFlags::IN)];
+        let ts = timeout.map(|d| Timespec {
+            tv_sec: d.as_secs() as _,
+            tv_nsec: d.subsec_nanos() as _,
+        });
+        match poll(&mut fds, ts.as_ref()) {
+            Ok(n) => Ok(n > 0),
+            Err(rustix::io::Errno::INTR) => Ok(false),
+            Err(err) => Err(err.into()),
+        }
     }
 
     /// Snapshot the current hub state.
@@ -576,11 +599,20 @@ impl KoraBusHub {
         match msg {
             BusMessage::AppearanceSync {
                 theme,
+                theme_name,
                 lang,
                 accent_start,
                 accent_end,
             } => {
                 st.theme = *theme;
+                st.theme_name = if !theme_name.trim().is_empty() {
+                    theme_name.clone()
+                } else {
+                    match theme {
+                        ThemeMode::Light => "kora_light".into(),
+                        ThemeMode::Dark | ThemeMode::Auto => "kora_dark".into(),
+                    }
+                };
                 st.lang = *lang;
                 st.accent_start = *accent_start;
                 st.accent_end = *accent_end;
@@ -615,6 +647,7 @@ impl KoraBusHub {
             "kora-bus",
             BusMessage::StateSnapshot {
                 theme: st.theme,
+                theme_name: st.theme_name,
                 lang: st.lang,
                 accent_start: st.accent_start,
                 accent_end: st.accent_end,
@@ -788,6 +821,12 @@ impl IpcSubscription {
     #[must_use]
     pub const fn is_disconnected(&self) -> bool {
         self.disconnected
+    }
+
+    /// Clone the underlying Unix stream FD so `kora-wl`'s `calloop` epoll loop can wake
+    /// immediately on incoming IPC messages with `0 Hz` idle polling!
+    pub fn try_clone_fd(&self) -> std::io::Result<OwnedFd> {
+        Ok(self.stream.try_clone()?.into())
     }
 
     /// Drain all complete newline-delimited `BusEnvelope` frames currently buffered in the kernel.

@@ -23,3 +23,6 @@ kora-wl.workspace = true
 serde.workspace = true
 tracing.workspace = true
 zbus.workspace = true
+
+[lints]
+workspace = true

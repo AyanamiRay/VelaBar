@@ -5,16 +5,18 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use kora_clip::ClipboardStore;
 use kora_ipc::{BusMessage, KoraBusHub};
-use kora_notify::{NotificationCenter, Urgency};
-use kora_osd::OsdController;
+use kora_notify::{NotificationCenter, NotifyWaylandToast, Urgency};
+use kora_osd::{OsdController, OsdWaylandHud};
 use kora_theme::bridge;
 use kora_theme::palette::{KoraTheme, ThemeMode};
+use kora_theme::paths::KoraPaths;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KdeSwitchMode {
@@ -30,6 +32,8 @@ pub struct KoraDaemon {
     pub notify: Arc<Mutex<NotificationCenter>>,
     pub osd: OsdController,
     pub clip: ClipboardStore,
+    toast_active: Arc<AtomicBool>,
+    osd_active: Arc<AtomicBool>,
     _dbus_conn: Option<zbus::blocking::Connection>,
 }
 
@@ -43,8 +47,91 @@ impl KoraDaemon {
             notify,
             osd: OsdController::new(),
             clip: ClipboardStore::new(),
+            toast_active: Arc::new(AtomicBool::new(false)),
+            osd_active: Arc::new(AtomicBool::new(false)),
             _dbus_conn: dbus_conn,
         })
+    }
+
+    /// Exact timeout until the next notification or OSD expiry (`None` => `0 Hz` infinite `poll()`!).
+    #[must_use]
+    pub fn next_wakeup_timeout(&self, now: Instant) -> Option<Duration> {
+        let n_exp = self.notify.lock().ok().and_then(|n| n.next_expiry(now));
+        let o_exp = self.osd.next_expiry(now);
+        match (n_exp, o_exp) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
+    fn resolve_active_theme(&self, paths: &KoraPaths) -> KoraTheme {
+        let st = self.hub.state_snapshot();
+        let name = if st.theme_name.trim().is_empty() {
+            match st.theme {
+                ThemeMode::Light => "kora_light",
+                ThemeMode::Dark | ThemeMode::Auto => "kora_dark",
+            }
+        } else {
+            &st.theme_name
+        };
+        KoraTheme::resolve(name, &paths.themes_dir(), false, 92, false)
+    }
+
+    fn spawn_toast_if_wayland(&self, item: kora_notify::NotificationItem) {
+        if std::env::var_os("WAYLAND_DISPLAY").is_none()
+            || self.toast_active.swap(true, Ordering::SeqCst)
+        {
+            return;
+        }
+        let flag = Arc::clone(&self.toast_active);
+        let Ok(paths) = KoraPaths::discover() else {
+            flag.store(false, Ordering::SeqCst);
+            return;
+        };
+        let theme = self.resolve_active_theme(&paths);
+        let max_ms = if item.expire_timeout_ms == 0 {
+            5200
+        } else {
+            u64::from(item.expire_timeout_ms) + 300
+        };
+        let _ = std::thread::Builder::new()
+            .name("kora-notify-toast".into())
+            .spawn(move || {
+                let app = NotifyWaylandToast::new(&paths, item, theme);
+                let _ = kora_wl::run_wayland_app(
+                    NotifyWaylandToast::surface_role(),
+                    app,
+                    Some(Duration::from_millis(max_ms)),
+                );
+                flag.store(false, Ordering::SeqCst);
+            });
+    }
+
+    fn spawn_osd_if_wayland(&self, kind: kora_ipc::OsdKind, label: String, value: u8, muted: bool) {
+        if std::env::var_os("WAYLAND_DISPLAY").is_none()
+            || self.osd_active.swap(true, Ordering::SeqCst)
+        {
+            return;
+        }
+        let flag = Arc::clone(&self.osd_active);
+        let Ok(paths) = KoraPaths::discover() else {
+            flag.store(false, Ordering::SeqCst);
+            return;
+        };
+        let theme = self.resolve_active_theme(&paths);
+        let _ = std::thread::Builder::new()
+            .name("kora-osd-hud".into())
+            .spawn(move || {
+                let app = OsdWaylandHud::new_with_theme(&paths, kind, label, value, muted, theme);
+                let _ = kora_wl::run_wayland_app(
+                    OsdWaylandHud::surface_role(),
+                    app,
+                    Some(Duration::from_millis(1650)),
+                );
+                flag.store(false, Ordering::SeqCst);
+            });
     }
 
     /// Process one non-blocking tick of the unified daemon (IPC dispatch + popup timeouts).
@@ -63,8 +150,13 @@ impl KoraDaemon {
                 BusMessage::AlertNotify {
                     summary, body, ..
                 } => {
-                    if let Ok(mut n) = self.notify.lock() {
-                        n.notify(&env.sender, summary, &body, Urgency::Normal, 5000, now);
+                    let spawned = self.notify.lock().ok().and_then(|mut n| {
+                        let (_, shown) =
+                            n.notify(&env.sender, summary, &body, Urgency::Normal, 5000, now);
+                        shown.then(|| n.active_items().pop()).flatten()
+                    });
+                    if let Some(item) = spawned {
+                        self.spawn_toast_if_wayland(item);
                     }
                 }
                 BusMessage::CommandFinished {
@@ -79,8 +171,12 @@ impl KoraDaemon {
                         Urgency::Critical
                     };
                     let body = format!("exit={exit_code} ({duration_secs}s)");
-                    if let Ok(mut n) = self.notify.lock() {
-                        n.notify("kora-shell", command, &body, urg, 6000, now);
+                    let spawned = self.notify.lock().ok().and_then(|mut n| {
+                        let (_, shown) = n.notify("kora-shell", command, &body, urg, 6000, now);
+                        shown.then(|| n.active_items().pop()).flatten()
+                    });
+                    if let Some(item) = spawned {
+                        self.spawn_toast_if_wayland(item);
                     }
                 }
                 BusMessage::OsdShow {
@@ -89,7 +185,8 @@ impl KoraDaemon {
                     value,
                     muted,
                 } => {
-                    self.osd.show(kind, label, value, muted, now);
+                    self.osd.show(kind, label.clone(), value, muted, now);
+                    self.spawn_osd_if_wayland(kind, label, value, muted);
                 }
                 BusMessage::ClipboardPush {
                     mime,

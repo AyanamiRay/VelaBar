@@ -39,9 +39,17 @@ enum Commands {
         action: KdeCmd,
     },
     /// Pure KWin Session Power Menu (`lock`, `logout`, `suspend`, `reboot`, `shutdown`).
-    Session { action: String },
+    Session {
+        action: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Pure KWin Display Switcher (`mirror`, `extend`, `external`, `internal`).
-    Display { mode: String },
+    Display {
+        mode: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Full ecosystem health diagnostics (Wayland protocols, IPC, Polkit/Lock helpers, XDG paths).
     Doctor {
         #[arg(long)]
@@ -71,6 +79,29 @@ enum KdeCmd {
 }
 
 fn main() -> Result<()> {
+    // BusyBox-style Multicall dispatch via argv[0]: shares 100% of .text/.rodata RAM pages
+    // across all 12 Kora Desktop Ecosystem components from a single unified binary!
+    if let Some(invoked) = std::env::args().next().and_then(|arg0| {
+        std::path::Path::new(&arg0)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+    }) {
+        match invoked.as_str() {
+            "kora-bar" | "kbar" => return kora_bar::cli::run_cli(),
+            "kora-shell" | "kshell" => return kora_shell::cli::run_cli(),
+            "kora-launch" | "klaunch" => return kora_launch::cli::run_cli(),
+            "kora-shot" | "kshot" => return kora_shot::cli::run_cli(),
+            "kora-notify" | "kntf" => return kora_notify::cli::run_cli(),
+            "kora-clip" | "kclip" => return kora_clip::cli::run_cli(),
+            "kora-osd" | "kosd" => return kora_osd::cli::run_cli(),
+            "kora-polkit" | "kpolkit" => return kora_polkit::cli::run_cli(),
+            "kora-lock" | "klk" => return kora_lock::cli::run_cli(),
+            "kora-wall" | "kwall" => return kora_wall::cli::run_cli(),
+            "kora-ai" | "kai" => return kora_ai::cli::run_cli(),
+            _ => {}
+        }
+    }
+
     kora_sys::disable_core_dumps();
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -94,15 +125,22 @@ fn main() -> Result<()> {
             tracing::info!(socket = %paths.bus_socket().display(), "kora daemon started (3-in-1)");
             let started = Instant::now();
             while running.load(Ordering::SeqCst) {
-                if daemon.tick(Instant::now()) {
+                let now = Instant::now();
+                if daemon.tick(now) {
                     break;
                 }
-                if let Some(secs) = smoke_secs {
-                    if started.elapsed() >= Duration::from_secs(secs) {
-                        break;
-                    }
+                let smoke_rem = smoke_secs.map(|s| Duration::from_secs(s).saturating_sub(started.elapsed()));
+                if smoke_rem == Some(Duration::ZERO) {
+                    break;
                 }
-                std::thread::sleep(Duration::from_millis(200));
+                let next_expiry = daemon.next_wakeup_timeout(now);
+                let wait_timeout = match (smoke_rem, next_expiry) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None, // True 0 Hz infinite kernel poll()!
+                };
+                let _ = daemon.hub.wait_for_event(wait_timeout);
             }
             Ok(())
         }
@@ -125,7 +163,7 @@ fn main() -> Result<()> {
                 Ok(())
             }
         },
-        Commands::Session { action } => {
+        Commands::Session { action, dry_run } => {
             let act = match action.to_ascii_lowercase().as_str() {
                 "logout" => SessionAction::Logout,
                 "suspend" => SessionAction::Suspend,
@@ -134,10 +172,18 @@ fn main() -> Result<()> {
                 _ => SessionAction::Lock,
             };
             let (prog, args) = OsdController::session_action_command(act);
-            println!("Session action {:?} -> {} {:?}", act, prog, args);
+            if dry_run {
+                println!("Dry-run session action {:?} -> {} {:?}", act, prog, args);
+                return Ok(());
+            }
+            println!("Executing session action {:?} -> {} {:?}", act, prog, args);
+            let status = std::process::Command::new(prog).args(args).status()?;
+            if !status.success() {
+                anyhow::bail!("session action '{prog}' exited with {status}");
+            }
             Ok(())
         }
-        Commands::Display { mode } => {
+        Commands::Display { mode, dry_run } => {
             let m = match mode.to_ascii_lowercase().as_str() {
                 "mirror" => DisplayMode::Mirror,
                 "external" => DisplayMode::ExternalOnly,
@@ -145,7 +191,15 @@ fn main() -> Result<()> {
                 _ => DisplayMode::Extend,
             };
             let (prog, args) = OsdController::display_switch_command(m);
-            println!("Display switch {:?} -> {} {:?}", m, prog, args);
+            if dry_run {
+                println!("Dry-run display switch {:?} -> {} {:?}", m, prog, args);
+                return Ok(());
+            }
+            println!("Executing display switch {:?} -> {} {:?}", m, prog, args);
+            let status = std::process::Command::new(prog).args(args).status()?;
+            if !status.success() {
+                anyhow::bail!("display switch '{prog}' exited with {status}");
+            }
             Ok(())
         }
         Commands::Doctor { fix } => {
@@ -202,6 +256,7 @@ fn main() -> Result<()> {
             let _ = KoraBusClient::new(paths.bus_socket(), "kora-ctl").send(
                 BusMessage::AppearanceSync {
                     theme: mode,
+                    theme_name: t.name.clone(),
                     lang: kora_theme::i18n::Lang::En,
                     accent_start: t.accent_start,
                     accent_end: t.accent_end,

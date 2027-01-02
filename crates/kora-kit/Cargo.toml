@@ -18,3 +18,6 @@ kora-sys.workspace = true
 kora-theme.workspace = true
 kora-vault.workspace = true
 kora-wl.workspace = true
+
+[lints]
+workspace = true

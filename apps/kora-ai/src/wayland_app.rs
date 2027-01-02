@@ -1,6 +1,13 @@
-//! Live right-anchored `Overlay` Wayland drawer for `KoraAI` (`kai`), plus multimodal
-//! `memfd` PNG base64 data-URI encoding, IPC privacy safeguards, and background SSE streaming.
+//! Live right-anchored `Overlay` Wayland drawer for `KoraAI` (`kai`), featuring:
+//! - Multi-turn conversation memory (up to 12 messages / 6 turns, `:reset` clears)
+//! - Mouse-wheel scrolling for long Markdown replies
+//! - `0 Hz` idle FD-driven IPC + SSE streaming wakeup via `calloop`
+//! - Full 14-theme live sync, Screencast Safe-Guard auto-hide, and `VaultLockAll` RAM wipe.
 
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -21,9 +28,11 @@ use kora_wl::{
 use zeroize::Zeroize;
 
 use crate::{
-    parse_markdown_blocks, resolve_api_key, send_code_to_shell, stream_completion, AiConfig,
-    AiDrawerState, AttachmentPreview, HistoryRecord, MarkdownBlock, ProviderKind,
+    parse_markdown_blocks, resolve_api_key, send_code_to_shell, stream_chat_completion, AiConfig,
+    AiDrawerState, AttachmentPreview, ChatMessage, HistoryRecord, MarkdownBlock, ProviderKind,
 };
+
+const MAX_CONTEXT_MESSAGES: usize = 12;
 
 /// Automatically route lightweight tasks (translation, short polish) to local Ollama
 /// when configured, reserving cloud models for complex reasoning / debugging.
@@ -75,17 +84,33 @@ struct SharedStreamState {
     dirty: AtomicBool,
     streaming: AtomicBool,
     finished_prompt: Mutex<Option<(String, String, String)>>,
+    wake_tx: Mutex<Option<UnixStream>>,
+}
+
+impl SharedStreamState {
+    fn notify_ui(&self) {
+        if let Ok(mut g) = self.wake_tx.lock() {
+            if let Some(tx) = g.as_mut() {
+                let _ = tx.write_all(&[1]);
+            }
+        }
+    }
 }
 
 /// Live right-anchored `Overlay` Wayland drawer for `KoraAI`.
 pub struct KoraAiWaylandApp {
     paths: KoraPaths,
+    themes_dir: PathBuf,
     pub cfg: AiConfig,
     pub drawer: AiDrawerState,
     input: TextInput,
+    conversation: Vec<ChatMessage>,
     reply_markdown: String,
+    scroll_offset: usize,
+    scroll_accum_y: f64,
     cancel_flag: Arc<AtomicBool>,
     stream_state: Arc<SharedStreamState>,
+    stream_wake_rx: Option<UnixStream>,
     atlas: GlyphAtlas,
     corners: CornerMaskTable,
     theme: KoraTheme,
@@ -98,6 +123,7 @@ pub struct KoraAiWaylandApp {
 impl KoraAiWaylandApp {
     pub fn new(paths: &KoraPaths, cfg: AiConfig, initial_context: Option<String>) -> Self {
         let fonts = MappedFontSet::load_or_discover(&paths.font_cache_file(), "Inter");
+        let themes_dir = paths.themes_dir();
         let mut drawer = AiDrawerState::new(cfg.incognito_default);
         drawer.open_wayland();
         if let Some(ctx) = initial_context {
@@ -113,11 +139,14 @@ impl KoraAiWaylandApp {
             Ok((sub, snap)) => {
                 if let BusMessage::StateSnapshot {
                     theme: mode,
+                    theme_name,
+                    accent_start,
+                    accent_end,
                     screencast_active,
                     ..
                 } = snap.message
                 {
-                    theme = KoraTheme::for_mode(mode);
+                    theme = resolve_ai_theme(&themes_dir, mode, &theme_name, accent_start, accent_end);
                     if screencast_active {
                         drawer.on_screencast_active(true);
                     }
@@ -126,19 +155,33 @@ impl KoraAiWaylandApp {
             }
             Err(_) => None,
         };
+        let (stream_wake_rx, stream_wake_tx) = match UnixStream::pair() {
+            Ok((rx, tx)) => {
+                let _ = rx.set_nonblocking(true);
+                let _ = tx.set_nonblocking(true);
+                (Some(rx), Some(tx))
+            }
+            Err(_) => (None, None),
+        };
         Self {
             paths: paths.clone(),
+            themes_dir,
             cfg,
             drawer,
             input: TextInput::new(),
+            conversation: Vec::new(),
             reply_markdown: String::new(),
+            scroll_offset: 0,
+            scroll_accum_y: 0.0,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             stream_state: Arc::new(SharedStreamState {
                 reply: Mutex::new(String::new()),
                 dirty: AtomicBool::new(false),
                 streaming: AtomicBool::new(false),
                 finished_prompt: Mutex::new(None),
+                wake_tx: Mutex::new(stream_wake_tx),
             }),
+            stream_wake_rx,
             atlas: GlyphAtlas::new(fonts),
             corners: CornerMaskTable::new(),
             theme,
@@ -171,11 +214,19 @@ impl KoraAiWaylandApp {
         ));
     }
 
+    fn scrub_conversation(&mut self) {
+        for m in &mut self.conversation {
+            m.content.zeroize();
+        }
+        self.conversation.clear();
+        self.scroll_offset = 0;
+    }
+
     fn start_streaming_prompt(&mut self, raw_prompt: &str) {
-        // Cancel any previous in-flight request before launching the new one
         self.cancel_flag.store(true, Ordering::SeqCst);
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_flag = Arc::clone(&cancel);
+        self.scroll_offset = 0;
 
         let prompt_att =
             AttachmentPreview::prepare("drawer", raw_prompt, self.cfg.should_redact_ips());
@@ -192,6 +243,15 @@ impl KoraAiWaylandApp {
             }
         }
         combined_prompt.push_str(&prompt_att.redacted.redacted_text);
+
+        self.conversation.push(ChatMessage {
+            role: "user".into(),
+            content: combined_prompt.clone(),
+        });
+        while self.conversation.len() > MAX_CONTEXT_MESSAGES {
+            self.conversation.remove(0);
+        }
+        let history_snapshot = self.conversation.clone();
 
         let (routed_ep, routed_model) = route_endpoint_for_prompt(&self.cfg, &combined_prompt);
         let mut routed_cfg = self.cfg.clone();
@@ -214,20 +274,22 @@ impl KoraAiWaylandApp {
         }
         state.streaming.store(true, Ordering::SeqCst);
         state.dirty.store(true, Ordering::SeqCst);
+        state.notify_ui();
 
         let _ = thread::Builder::new()
             .name("kora-ai-stream".into())
             .spawn(move || {
-                let res = stream_completion(
+                let res = stream_chat_completion(
                     &routed_cfg,
                     api_key.as_deref().map(String::as_str),
-                    &combined_prompt,
+                    &history_snapshot,
                     &cancel,
                     |delta| {
                         if let Ok(mut g) = state.reply.lock() {
                             g.push_str(delta);
                         }
                         state.dirty.store(true, Ordering::SeqCst);
+                        state.notify_ui();
                     },
                 );
                 match res {
@@ -253,7 +315,40 @@ impl KoraAiWaylandApp {
                 }
                 state.streaming.store(false, Ordering::SeqCst);
                 state.dirty.store(true, Ordering::SeqCst);
+                state.notify_ui();
             });
+    }
+
+    fn sync_stream_updates(&mut self, cmds: &mut Vec<SurfaceCommand>) {
+        if let Some(rx) = &mut self.stream_wake_rx {
+            let mut tmp = [0u8; 64];
+            while matches!(rx.read(&mut tmp), Ok(n) if n > 0) {}
+        }
+        if self.stream_state.dirty.swap(false, Ordering::SeqCst) {
+            if let Ok(g) = self.stream_state.reply.lock() {
+                self.reply_markdown.clone_from(&g);
+            }
+            cmds.push(SurfaceCommand::Redraw);
+        }
+        if let Ok(mut fin) = self.stream_state.finished_prompt.lock() {
+            if let Some((prompt, reply, model)) = fin.take() {
+                self.conversation.push(ChatMessage {
+                    role: "assistant".into(),
+                    content: reply.clone(),
+                });
+                while self.conversation.len() > MAX_CONTEXT_MESSAGES {
+                    self.conversation.remove(0);
+                }
+                let _ = self.drawer.append_history(
+                    &self.paths.ai_history_file(),
+                    HistoryRecord {
+                        prompt,
+                        reply,
+                        model,
+                    },
+                );
+            }
+        }
     }
 
     fn poll_ipc(&mut self, now: Instant, cmds: &mut Vec<SurfaceCommand>) {
@@ -264,11 +359,20 @@ impl KoraAiWaylandApp {
             if let Ok((sub, snap)) = self.bus.subscribe_nonblocking() {
                 if let BusMessage::StateSnapshot {
                     theme: mode,
+                    theme_name,
+                    accent_start,
+                    accent_end,
                     screencast_active,
                     ..
                 } = snap.message
                 {
-                    self.theme = KoraTheme::for_mode(mode);
+                    self.theme = resolve_ai_theme(
+                        &self.themes_dir,
+                        mode,
+                        &theme_name,
+                        accent_start,
+                        accent_end,
+                    );
                     if screencast_active {
                         self.cancel_flag.store(true, Ordering::SeqCst);
                         self.drawer.on_screencast_active(true);
@@ -300,6 +404,7 @@ impl KoraAiWaylandApp {
                 BusMessage::VaultLockAll { .. } => {
                     self.cancel_flag.store(true, Ordering::SeqCst);
                     self.drawer.on_vault_lock_all();
+                    self.scrub_conversation();
                     if let Ok(mut g) = self.stream_state.reply.lock() {
                         g.zeroize();
                         g.clear();
@@ -311,9 +416,27 @@ impl KoraAiWaylandApp {
                     cmds.push(SurfaceCommand::Exit);
                     return;
                 }
-                BusMessage::AppearanceSync { theme, .. }
-                | BusMessage::StateSnapshot { theme, .. } => {
-                    self.theme = KoraTheme::for_mode(theme);
+                BusMessage::AppearanceSync {
+                    theme,
+                    theme_name,
+                    accent_start,
+                    accent_end,
+                    ..
+                }
+                | BusMessage::StateSnapshot {
+                    theme,
+                    theme_name,
+                    accent_start,
+                    accent_end,
+                    ..
+                } => {
+                    self.theme = resolve_ai_theme(
+                        &self.themes_dir,
+                        theme,
+                        &theme_name,
+                        accent_start,
+                        accent_end,
+                    );
                     cmds.push(SurfaceCommand::Redraw);
                 }
                 BusMessage::AiPromptWithContext {
@@ -338,6 +461,27 @@ impl KoraAiWaylandApp {
     }
 }
 
+fn resolve_ai_theme(
+    themes_dir: &std::path::Path,
+    mode: ThemeMode,
+    theme_name: &str,
+    accent_start: [u8; 4],
+    accent_end: [u8; 4],
+) -> KoraTheme {
+    let mut t = if !theme_name.trim().is_empty() {
+        KoraTheme::resolve(theme_name, themes_dir, mode == ThemeMode::Light, 92, false)
+    } else {
+        KoraTheme::for_mode(mode)
+    };
+    if accent_start[3] > 0 {
+        t.accent_start = accent_start;
+    }
+    if accent_end[3] > 0 {
+        t.accent_end = accent_end;
+    }
+    t
+}
+
 impl WaylandSurfaceApp for KoraAiWaylandApp {
     fn on_event(&mut self, ev: SurfaceEvent, cmds: &mut Vec<SurfaceCommand>) {
         if !self.drawer.visible {
@@ -351,6 +495,23 @@ impl WaylandSurfaceApp for KoraAiWaylandApp {
                     self.logical_height = height;
                 }
                 cmds.push(SurfaceCommand::Redraw);
+            }
+            SurfaceEvent::WakeupFd => {
+                self.poll_ipc(Instant::now(), cmds);
+                self.sync_stream_updates(cmds);
+            }
+            SurfaceEvent::PointerScroll { delta_y } => {
+                self.scroll_accum_y += delta_y;
+                if self.scroll_accum_y.abs() >= 6.0 {
+                    let step = (self.scroll_accum_y.abs() / 6.0).round() as usize;
+                    if self.scroll_accum_y > 0.0 {
+                        self.scroll_offset = self.scroll_offset.saturating_add(step);
+                    } else {
+                        self.scroll_offset = self.scroll_offset.saturating_sub(step);
+                    }
+                    self.scroll_accum_y = 0.0;
+                    cmds.push(SurfaceCommand::Redraw);
+                }
             }
             SurfaceEvent::Key { event, .. } => match self.input.handle_key(event) {
                 InputAction::Cancel => {
@@ -375,7 +536,16 @@ impl WaylandSurfaceApp for KoraAiWaylandApp {
                         cmds.push(SurfaceCommand::Redraw);
                         return;
                     }
-                    // If user typed `:send` and reply has a code block, send safely to KoraShell
+                    if prompt == ":reset" {
+                        self.cancel_flag.store(true, Ordering::SeqCst);
+                        self.drawer.attachment = None;
+                        self.scrub_conversation();
+                        self.reply_markdown.zeroize();
+                        self.reply_markdown.clear();
+                        self.input.scrub();
+                        cmds.push(SurfaceCommand::Redraw);
+                        return;
+                    }
                     if prompt == ":send" {
                         for b in parse_markdown_blocks(&self.reply_markdown) {
                             if let MarkdownBlock::CodeBlock { code, .. } = b {
@@ -423,32 +593,27 @@ impl WaylandSurfaceApp for KoraAiWaylandApp {
 
     fn on_tick(&mut self, now: Instant, cmds: &mut Vec<SurfaceCommand>) {
         self.poll_ipc(now, cmds);
-        if self.stream_state.dirty.swap(false, Ordering::SeqCst) {
-            if let Ok(g) = self.stream_state.reply.lock() {
-                self.reply_markdown.clone_from(&g);
-            }
-            cmds.push(SurfaceCommand::Redraw);
-        }
-        if let Ok(mut fin) = self.stream_state.finished_prompt.lock() {
-            if let Some((prompt, reply, model)) = fin.take() {
-                let _ = self.drawer.append_history(
-                    &self.paths.ai_history_file(),
-                    HistoryRecord {
-                        prompt,
-                        reply,
-                        model,
-                    },
-                );
-            }
-        }
+        self.sync_stream_updates(cmds);
     }
 
     fn tick_interval(&self) -> Option<Duration> {
-        if self.stream_state.streaming.load(Ordering::Relaxed) {
-            Some(Duration::from_millis(32))
-        } else {
-            Some(Duration::from_millis(250))
+        // Pure 0 Hz idle! Both streaming deltas and IPC broadcasts wake instantly via calloop FDs!
+        None
+    }
+
+    fn extra_wakeup_fds(&self) -> Vec<OwnedFd> {
+        let mut fds = Vec::new();
+        if let Some(fd) = self
+            .stream_wake_rx
+            .as_ref()
+            .and_then(|rx| rx.try_clone().ok().map(Into::into))
+        {
+            fds.push(fd);
         }
+        if let Some(fd) = self.bus_sub.as_ref().and_then(|s| s.try_clone_fd().ok()) {
+            fds.push(fd);
+        }
+        fds
     }
 
     fn render(&mut self, slot: &mut ShmBufferSlot, width: u32, height: u32, scale_120: u32) -> bool {
@@ -471,12 +636,15 @@ impl WaylandSurfaceApp for KoraAiWaylandApp {
             Rect::new(sc(16), sc(16), sc(22), sc(22)),
             self.theme.accent_start,
         );
+        let turns = self.conversation.len() / 2;
         let streaming_tag = if self.stream_state.streaming.load(Ordering::Relaxed) {
-            " · streaming..."
+            " · streaming...".to_string()
         } else if self.drawer.incognito {
-            " · incognito"
+            " · incognito".to_string()
+        } else if turns > 0 {
+            format!(" · {turns}t")
         } else {
-            ""
+            String::new()
         };
         canvas.draw_text_faded(
             &mut self.atlas,
@@ -518,30 +686,37 @@ impl WaylandSurfaceApp for KoraAiWaylandApp {
         let approx_cols = (((w - sc(36)).max(80) as f32) / (8.2 * s).max(4.0)) as usize;
         let wrap_cols = approx_cols.max(24);
         let line_step = sc(21).max(14);
+        let visible_cap = ((max_text_y - y).max(0) / line_step) as usize;
 
-        'outer: for raw_line in self.reply_markdown.lines() {
+        let mut wrapped_lines: Vec<String> = Vec::new();
+        for raw_line in self.reply_markdown.lines() {
             if raw_line.is_empty() {
-                if y + line_step > max_text_y {
-                    break;
-                }
-                y += line_step;
-                continue;
+                wrapped_lines.push(String::new());
+            } else {
+                wrapped_lines.extend(soft_wrap_line(raw_line, wrap_cols));
             }
-            for wrapped in soft_wrap_line(raw_line, wrap_cols) {
-                if y + line_step > max_text_y {
-                    break 'outer;
-                }
+        }
+        let max_scroll = wrapped_lines.len().saturating_sub(visible_cap);
+        if self.scroll_offset > max_scroll {
+            self.scroll_offset = max_scroll;
+        }
+        for line in wrapped_lines
+            .iter()
+            .skip(self.scroll_offset)
+            .take(visible_cap)
+        {
+            if !line.is_empty() {
                 canvas.draw_text_faded(
                     &mut self.atlas,
-                    &wrapped,
+                    line,
                     sc(18),
                     y + sc(15),
                     (w - sc(36)).max(32),
                     13.5 * s,
                     self.theme.text_primary,
                 );
-                y += line_step;
             }
+            y += line_step;
         }
 
         // Bottom input box
@@ -553,7 +728,7 @@ impl WaylandSurfaceApp for KoraAiWaylandApp {
             Some(self.theme.accent_start),
         );
         let disp = if self.input.is_empty() {
-            "Ask KoraAI... (Esc aborts/closes, :send -> KoraShell)".to_string()
+            "Ask KoraAI... (:send, :reset, wheel scrolls)".to_string()
         } else {
             self.input.display_text()
         };

@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cli;
 pub mod wayland_app;
 
 use std::path::{Path, PathBuf};

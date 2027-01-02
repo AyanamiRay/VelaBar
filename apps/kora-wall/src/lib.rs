@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cli;
 pub mod wayland_app;
 
 use std::path::{Path, PathBuf};
@@ -42,6 +43,7 @@ pub fn apply_wallpaper_and_sync(
     if let Some(c) = bus {
         let _ = c.send(BusMessage::AppearanceSync {
             theme: theme_mode,
+            theme_name: theme.name.clone(),
             lang,
             accent_start: palette.accent_start,
             accent_end: palette.accent_end,

@@ -11,12 +11,13 @@
 //!   and zero-copy `memfd` `wl_shm` commits with `damage_buffer` + `release_on_hide()` (`0 memfd`).
 
 use std::collections::HashMap;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
+use calloop::generic::Generic;
 use calloop::timer::{TimeoutAction, Timer};
-use calloop::EventLoop;
+use calloop::{EventLoop, Interest, Mode, PostAction};
 use calloop_wayland_source::WaylandSource;
 use kora_draw::Rect;
 use kora_input::{CursorRect, KeyEvent};
@@ -109,6 +110,10 @@ pub enum SurfaceRole {
         width: u32,
         height: u32,
     },
+    /// Fullscreen `Background` wallpaper layer bound to EVERY active & hotplugged `wl_output`.
+    BackgroundAllOutputs {
+        namespace: String,
+    },
     SessionLock,
 }
 
@@ -127,6 +132,8 @@ pub enum SurfaceEvent {
     SessionLocked,
     SessionLockFinished,
     OutputAdded { id: u32 },
+    /// Fired immediately by `calloop` epoll when the app's `extra_wakeup_fd()` becomes readable!
+    WakeupFd,
     CloseRequested,
 }
 
@@ -167,6 +174,11 @@ pub trait WaylandSurfaceApp {
     /// Optional tick interval; returning `None` guarantees `0 Hz` timer wakeups!
     fn tick_interval(&self) -> Option<Duration> {
         Some(Duration::from_millis(250))
+    }
+    /// Optional extra readable FDs (e.g. `IpcSubscription::try_clone_fd`, PTY/stream wakeup pipes)
+    /// registered directly into `calloop` so apps sleep at `0 Hz` and wake in `< 0.5ms`!
+    fn extra_wakeup_fds(&self) -> Vec<OwnedFd> {
+        Vec::new()
     }
 }
 
@@ -217,6 +229,8 @@ struct LiveRuntimeState<A: WaylandSurfaceApp> {
     xdg_surface: Option<xdg_surface::XdgSurface>,
     xdg_toplevel: Option<xdg_toplevel::XdgToplevel>,
     layer_surface: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
+    bg_namespace: Option<String>,
+    bg_surfaces: Vec<(wl_surface::WlSurface, zwlr_layer_surface_v1::ZwlrLayerSurfaceV1)>,
     session_lock: Option<ext_session_lock_v1::ExtSessionLockV1>,
     lock_surfaces: Vec<(wl_surface::WlSurface, ext_session_lock_surface_v1::ExtSessionLockSurfaceV1)>,
     idle_inhibitor: Option<zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1>,
@@ -449,6 +463,18 @@ impl<A: WaylandSurfaceApp + 'static> LiveRuntimeState<A> {
             self.frame_pending = false;
             return;
         }
+        if !self.bg_surfaces.is_empty() {
+            // Multi-output KoraWall mode: commit wallpaper buffer onto EVERY active output!
+            if let Some(buffer) = &self.active_buffer {
+                for (bsurf, _) in &self.bg_surfaces {
+                    bsurf.attach(Some(buffer), 0, 0);
+                    bsurf.damage(0, 0, i32::MAX, i32::MAX);
+                    bsurf.commit();
+                }
+            }
+            self.frame_pending = false;
+            return;
+        }
 
         if let Some(vp) = &self.viewport {
             vp.set_destination(self.width as i32, self.height as i32);
@@ -492,7 +518,7 @@ pub fn run_wayland_app<A: WaylandSurfaceApp + 'static>(
     let (init_w, init_h) = match &role {
         SurfaceRole::Layer { width, height, .. } => ((*width).max(1), (*height).max(1)),
         SurfaceRole::Toplevel { width, height, .. } => ((*width).max(320), (*height).max(200)),
-        SurfaceRole::SessionLock => (1920, 1080),
+        SurfaceRole::BackgroundAllOutputs { .. } | SurfaceRole::SessionLock => (1920, 1080),
     };
 
     let mut state = LiveRuntimeState {
@@ -536,6 +562,8 @@ pub fn run_wayland_app<A: WaylandSurfaceApp + 'static>(
         xdg_surface: None,
         xdg_toplevel: None,
         layer_surface: None,
+        bg_namespace: None,
+        bg_surfaces: Vec::new(),
         session_lock: None,
         lock_surfaces: Vec::new(),
         idle_inhibitor: None,
@@ -639,6 +667,66 @@ pub fn run_wayland_app<A: WaylandSurfaceApp + 'static>(
             state.xdg_surface = Some(xsurf);
             state.xdg_toplevel = Some(top);
         }
+        SurfaceRole::BackgroundAllOutputs { namespace } => {
+            state.bg_namespace = Some(namespace.clone());
+            if let Some(ls) = state.layer_shell.clone() {
+                let outputs: Vec<wl_output::WlOutput> = state.outputs.values().cloned().collect();
+                if outputs.is_empty() {
+                    let lsurf = ls.get_layer_surface(
+                        &surf,
+                        None,
+                        zwlr_layer_shell_v1::Layer::Background,
+                        namespace.clone(),
+                        &qh,
+                        (),
+                    );
+                    lsurf.set_anchor(LayerAnchor::FULLSCREEN.to_wlr());
+                    lsurf.set_size(0, 0);
+                    lsurf.set_exclusive_zone(-1);
+                    lsurf.set_keyboard_interactivity(
+                        zwlr_layer_surface_v1::KeyboardInteractivity::None,
+                    );
+                    let empty_region = comp.create_region(&qh, ());
+                    surf.set_input_region(Some(&empty_region));
+                    empty_region.destroy();
+                    surf.commit();
+                    state.layer_surface = Some(lsurf);
+                } else {
+                    for out in outputs {
+                        let s = comp.create_surface(&qh, ());
+                        let lsurf = ls.get_layer_surface(
+                            &s,
+                            Some(&out),
+                            zwlr_layer_shell_v1::Layer::Background,
+                            namespace.clone(),
+                            &qh,
+                            (),
+                        );
+                        lsurf.set_anchor(LayerAnchor::FULLSCREEN.to_wlr());
+                        lsurf.set_size(0, 0);
+                        lsurf.set_exclusive_zone(-1);
+                        lsurf.set_keyboard_interactivity(
+                            zwlr_layer_surface_v1::KeyboardInteractivity::None,
+                        );
+                        let empty_region = comp.create_region(&qh, ());
+                        s.set_input_region(Some(&empty_region));
+                        empty_region.destroy();
+                        s.commit();
+                        state.bg_surfaces.push((s, lsurf));
+                    }
+                }
+            } else if let Some(wm) = state.xdg_wm_base.clone() {
+                let xsurf = wm.get_xdg_surface(&surf, &qh, ());
+                let top = xsurf.get_toplevel(&qh, ());
+                top.set_app_id(namespace.clone());
+                top.set_title(namespace.clone());
+                surf.commit();
+                state.xdg_surface = Some(xsurf);
+                state.xdg_toplevel = Some(top);
+            } else {
+                bail!("compositor advertised neither zwlr_layer_shell_v1 nor xdg_wm_base");
+            }
+        }
         SurfaceRole::SessionLock => {
             let lm = state
                 .lock_manager
@@ -664,6 +752,20 @@ pub fn run_wayland_app<A: WaylandSurfaceApp + 'static>(
     WaylandSource::new(conn, event_queue)
         .insert(loop_handle.clone())
         .map_err(|e| anyhow::anyhow!("inserting WaylandSource into calloop: {e:?}"))?;
+
+    for wakeup_fd in state.app.extra_wakeup_fds() {
+        let src = Generic::new(wakeup_fd, Interest::READ, Mode::Level);
+        let _ = loop_handle.insert_source(src, |readiness, _, st| {
+            let mut cmds = Vec::new();
+            st.app.on_event(SurfaceEvent::WakeupFd, &mut cmds);
+            st.pending_cmds.extend(cmds);
+            if readiness.error {
+                Ok(PostAction::Remove)
+            } else {
+                Ok(PostAction::Continue)
+            }
+        });
+    }
 
     if let Some(interval) = state.app.tick_interval() {
         let _ = loop_handle.insert_source(Timer::from_duration(interval), move |_, _, st| {
@@ -730,6 +832,32 @@ impl<A: WaylandSurfaceApp + 'static> Dispatch<wl_registry::WlRegistry, ()> for L
                         let ls = lock.get_lock_surface(&s, &out, qh, ());
                         s.commit();
                         state.lock_surfaces.push((s, ls));
+                        state.dirty = true;
+                    }
+                    // Dynamic hotplug background wallpaper surface creation for KoraWall!
+                    if let (Some(comp), Some(ls), Some(ns)) =
+                        (&state.compositor, &state.layer_shell, &state.bg_namespace)
+                    {
+                        let s = comp.create_surface(qh, ());
+                        let lsurf = ls.get_layer_surface(
+                            &s,
+                            Some(&out),
+                            zwlr_layer_shell_v1::Layer::Background,
+                            ns.clone(),
+                            qh,
+                            (),
+                        );
+                        lsurf.set_anchor(LayerAnchor::FULLSCREEN.to_wlr());
+                        lsurf.set_size(0, 0);
+                        lsurf.set_exclusive_zone(-1);
+                        lsurf.set_keyboard_interactivity(
+                            zwlr_layer_surface_v1::KeyboardInteractivity::None,
+                        );
+                        let empty_region = comp.create_region(qh, ());
+                        s.set_input_region(Some(&empty_region));
+                        empty_region.destroy();
+                        s.commit();
+                        state.bg_surfaces.push((s, lsurf));
                         state.dirty = true;
                     }
                     state.outputs.insert(name, out);
@@ -1399,6 +1527,24 @@ impl<A: WaylandSurfaceApp + 'static>
                     changed = true;
                 }
             }
+            zwlr_foreign_toplevel_handle_v1::Event::State { state: raw_states } => {
+                if let Some((_, e)) = state.wlr_windows.get_mut(&key) {
+                    let mut active = false;
+                    let mut minimized = false;
+                    for chunk in raw_states.as_chunks::<4>().0 {
+                        match u32::from_ne_bytes(*chunk) {
+                            1 => minimized = true, // zwlr_foreign_toplevel_handle_v1::State::Minimized
+                            2 => active = true,    // zwlr_foreign_toplevel_handle_v1::State::Activated
+                            _ => {}
+                        }
+                    }
+                    if e.active != active || e.minimized != minimized {
+                        e.active = active;
+                        e.minimized = minimized;
+                        changed = true;
+                    }
+                }
+            }
             zwlr_foreign_toplevel_handle_v1::Event::Closed => {
                 state.wlr_windows.remove(&key);
                 changed = true;
@@ -1469,6 +1615,19 @@ impl<A: WaylandSurfaceApp + 'static> Dispatch<ext_workspace_handle_v1::ExtWorksp
                     e.name = name;
                 }
                 state.emit_workspaces();
+            }
+            ext_workspace_handle_v1::Event::State {
+                state: WEnum::Value(flags),
+            } => {
+                if let Some((_, e)) = state.ext_workspaces.get_mut(&key) {
+                    let active = flags.contains(ext_workspace_handle_v1::State::Active);
+                    let urgent = flags.contains(ext_workspace_handle_v1::State::Urgent);
+                    if e.active != active || e.urgent != urgent {
+                        e.active = active;
+                        e.urgent = urgent;
+                        state.emit_workspaces();
+                    }
+                }
             }
             ext_workspace_handle_v1::Event::Removed => {
                 state.ext_workspaces.remove(&key);

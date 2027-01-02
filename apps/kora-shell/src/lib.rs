@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cli;
 pub mod guards;
 pub mod layout;
 pub mod logging;

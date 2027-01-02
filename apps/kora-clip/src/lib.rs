@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cli;
 use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};

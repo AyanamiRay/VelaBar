@@ -1,7 +1,9 @@
 //! Live Wayland GUI window (`xdg_toplevel` or Quake `zwlr_layer_shell_v1`) wired directly
-//! to [`PtyTerminalSession`], [`CpuShmTermRenderer`], `kora-input` IME, IPC bus events,
-//! Smart Paste Guard, and Prod Destructive-Command Soft Guard.
+//! to [`PtyTerminalSession`], [`CpuShmTermRenderer`], `kora-input` IME, `0 Hz` FD-driven IPC
+//! & PTY wakeup, scrollback wheel browsing, full 14-theme sync, Smart Paste Guard, and Prod Guard.
 
+use std::os::fd::OwnedFd;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -25,7 +27,10 @@ pub struct KoraShellWaylandApp {
     renderer: CpuShmTermRenderer,
     atlas: GlyphAtlas,
     theme: KoraTheme,
+    themes_dir: PathBuf,
     cursor: IdleAwareCursor,
+    scroll_offset: usize,
+    scroll_accum_y: f64,
     last_prod_warn_line: Option<String>,
     pending_paste: Option<String>,
     warn_banner: Option<String>,
@@ -42,12 +47,20 @@ impl KoraShellWaylandApp {
 
     pub fn new_with_mode(paths: &KoraPaths, session: PtyTerminalSession, is_quake: bool) -> Self {
         let fonts = MappedFontSet::load_or_discover(&paths.font_cache_file(), "JetBrains Mono");
+        let themes_dir = paths.themes_dir();
         let bus_client = KoraBusClient::new(paths.bus_socket(), "kora-shell");
         let mut theme = KoraTheme::for_mode(ThemeMode::Dark);
         let bus_sub = match bus_client.subscribe_nonblocking() {
             Ok((sub, snap)) => {
-                if let BusMessage::StateSnapshot { theme: mode, .. } = snap.message {
-                    theme = KoraTheme::for_mode(mode);
+                if let BusMessage::StateSnapshot {
+                    theme: mode,
+                    theme_name,
+                    accent_start,
+                    accent_end,
+                    ..
+                } = snap.message
+                {
+                    theme = resolve_shell_theme(&themes_dir, mode, &theme_name, accent_start, accent_end);
                 }
                 Some(sub)
             }
@@ -59,7 +72,10 @@ impl KoraShellWaylandApp {
             renderer: CpuShmTermRenderer::new(14.0, 120),
             atlas: GlyphAtlas::new(fonts),
             theme,
+            themes_dir,
             cursor: IdleAwareCursor::new(now),
+            scroll_offset: 0,
+            scroll_accum_y: 0.0,
             last_prod_warn_line: None,
             pending_paste: None,
             warn_banner: None,
@@ -101,8 +117,21 @@ impl KoraShellWaylandApp {
         {
             self.last_sub_attempt = now;
             if let Ok((sub, snap)) = self.bus_client.subscribe_nonblocking() {
-                if let BusMessage::StateSnapshot { theme: mode, .. } = snap.message {
-                    self.theme = KoraTheme::for_mode(mode);
+                if let BusMessage::StateSnapshot {
+                    theme: mode,
+                    theme_name,
+                    accent_start,
+                    accent_end,
+                    ..
+                } = snap.message
+                {
+                    self.theme = resolve_shell_theme(
+                        &self.themes_dir,
+                        mode,
+                        &theme_name,
+                        accent_start,
+                        accent_end,
+                    );
                     cmds.push(SurfaceCommand::Redraw);
                 }
                 self.bus_sub = Some(sub);
@@ -117,9 +146,27 @@ impl KoraShellWaylandApp {
         }
         for env in envelopes {
             match env.message {
-                BusMessage::AppearanceSync { theme, .. }
-                | BusMessage::StateSnapshot { theme, .. } => {
-                    self.theme = KoraTheme::for_mode(theme);
+                BusMessage::AppearanceSync {
+                    theme,
+                    theme_name,
+                    accent_start,
+                    accent_end,
+                    ..
+                }
+                | BusMessage::StateSnapshot {
+                    theme,
+                    theme_name,
+                    accent_start,
+                    accent_end,
+                    ..
+                } => {
+                    self.theme = resolve_shell_theme(
+                        &self.themes_dir,
+                        theme,
+                        &theme_name,
+                        accent_start,
+                        accent_end,
+                    );
                     cmds.push(SurfaceCommand::Redraw);
                 }
                 BusMessage::ShellInsertCommand { command, pane_id }
@@ -133,6 +180,7 @@ impl KoraShellWaylandApp {
                         .filter(|&c| c != '\r' && c != '\n')
                         .collect();
                     if !safe.is_empty() {
+                        self.scroll_offset = 0;
                         #[cfg(target_os = "linux")]
                         let _ = self.session.write_input(safe.as_bytes());
                         cmds.push(SurfaceCommand::Redraw);
@@ -146,6 +194,27 @@ impl KoraShellWaylandApp {
             }
         }
     }
+}
+
+fn resolve_shell_theme(
+    themes_dir: &std::path::Path,
+    mode: ThemeMode,
+    theme_name: &str,
+    accent_start: [u8; 4],
+    accent_end: [u8; 4],
+) -> KoraTheme {
+    let mut t = if !theme_name.trim().is_empty() {
+        KoraTheme::resolve(theme_name, themes_dir, mode == ThemeMode::Light, 92, false)
+    } else {
+        KoraTheme::for_mode(mode)
+    };
+    if accent_start[3] > 0 {
+        t.accent_start = accent_start;
+    }
+    if accent_end[3] > 0 {
+        t.accent_end = accent_end;
+    }
+    t
 }
 
 impl WaylandSurfaceApp for KoraShellWaylandApp {
@@ -167,8 +236,42 @@ impl WaylandSurfaceApp for KoraShellWaylandApp {
                 self.session.resize(cols, rows);
                 cmds.push(SurfaceCommand::Redraw);
             }
+            SurfaceEvent::WakeupFd => {
+                #[cfg(unix)]
+                self.session.drain_wakeup_bytes();
+                if self.session.exited.load(Ordering::SeqCst) {
+                    cmds.push(SurfaceCommand::Exit);
+                    return;
+                }
+                self.poll_ipc(now, cmds);
+                if self.session.dirty.swap(false, Ordering::SeqCst) {
+                    cmds.push(SurfaceCommand::Redraw);
+                }
+            }
+            SurfaceEvent::PointerScroll { delta_y } => {
+                self.scroll_accum_y += delta_y;
+                if self.scroll_accum_y.abs() >= 6.0 {
+                    let lines = (self.scroll_accum_y.abs() / 6.0).round() as usize;
+                    let max_scroll = self
+                        .session
+                        .vt
+                        .lock()
+                        .map(|vt| vt.scrollback().total_lines())
+                        .unwrap_or(0);
+                    if self.scroll_accum_y < 0.0 {
+                        // Wheel up -> scroll further back into history
+                        self.scroll_offset = (self.scroll_offset + lines).min(max_scroll);
+                    } else {
+                        // Wheel down -> return toward live screen
+                        self.scroll_offset = self.scroll_offset.saturating_sub(lines);
+                    }
+                    self.scroll_accum_y = 0.0;
+                    cmds.push(SurfaceCommand::Redraw);
+                }
+            }
             SurfaceEvent::Key { event, .. } => {
                 self.cursor.on_input(now);
+                self.scroll_offset = 0;
                 let is_submit_key = matches!(
                     event,
                     KeyEvent::Enter
@@ -203,7 +306,6 @@ impl WaylandSurfaceApp for KoraShellWaylandApp {
                             .unwrap_or_default();
                         if let Some(pat) = inspect_prod_cursor_line(&line) {
                             if self.last_prod_warn_line.as_deref() != Some(line.as_str()) {
-                                // Soft guard: require a second Enter confirmation on destructive prod command!
                                 self.last_prod_warn_line = Some(line);
                                 self.warn_banner = Some(format!(
                                     "PROD GUARD [{pat}]: Press Enter again to confirm or Esc to dismiss"
@@ -224,6 +326,7 @@ impl WaylandSurfaceApp for KoraShellWaylandApp {
             }
             SurfaceEvent::ImeCommit { text } => {
                 self.cursor.on_input(now);
+                self.scroll_offset = 0;
                 if text.chars().count() > 1 || text.chars().any(is_trojan_bidi) {
                     let insp = inspect_paste_payload(&text);
                     if insp.requires_confirmation() {
@@ -259,12 +362,27 @@ impl WaylandSurfaceApp for KoraShellWaylandApp {
     }
 
     fn tick_interval(&self) -> Option<Duration> {
-        // Active 16ms during PTY output; relax to 250ms when idle to avoid 60 Hz busy wakeups
+        let now = Instant::now();
         if self.session.dirty.load(Ordering::Relaxed) {
             Some(Duration::from_millis(16))
+        } else if !self.cursor.is_frozen_idle(now) {
+            Some(Duration::from_millis(500))
         } else {
-            Some(Duration::from_millis(250))
+            // Cursor frozen solid after 10s & PTY + IPC wake immediately via calloop FDs!
+            None
         }
+    }
+
+    fn extra_wakeup_fds(&self) -> Vec<OwnedFd> {
+        let mut fds = Vec::new();
+        #[cfg(unix)]
+        if let Some(fd) = self.session.try_clone_wakeup_fd() {
+            fds.push(fd);
+        }
+        if let Some(fd) = self.bus_sub.as_ref().and_then(|s| s.try_clone_fd().ok()) {
+            fds.push(fd);
+        }
+        fds
     }
 
     fn render(&mut self, slot: &mut ShmBufferSlot, width: u32, height: u32, _scale_120: u32) -> bool {
@@ -274,8 +392,7 @@ impl WaylandSurfaceApp for KoraShellWaylandApp {
         if vt.is_synchronized_output() {
             return false;
         }
-        // Render directly into the zero-copy Wayland ShmBufferSlot at exact physical surface dimensions!
-        self.renderer.render_into_slot_with_banner(
+        self.renderer.render_into_slot_with_options(
             slot,
             &vt,
             &mut self.atlas,
@@ -283,8 +400,8 @@ impl WaylandSurfaceApp for KoraShellWaylandApp {
             self.cursor.is_visible(),
             Some((width, height)),
             self.warn_banner.as_deref(),
-        );
-        true
+            self.scroll_offset,
+        )
     }
 }
 

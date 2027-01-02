@@ -28,15 +28,13 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 authors = ["Kora Desktop Ecosystem Contributors"]
 repository = "https://github.com/AyanamiRay/Kora-Desktop-Ecosystem"
-description = "Pure-Wayland native Rust desktop shell & terminal ecosystem for KDE Plasma 6, Hyprland, and Sway"
 
 [workspace.dependencies]
-anstream = "0.6"
 anyhow = "1"
 argon2 = "0.5"
 bitflags = "2.4"
@@ -46,23 +44,17 @@ chacha20poly1305 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 ctrlc = { version = "3", features = ["termination"] }
-cursor-icon = "1.2"
 getrandom = "0.2"
-indicatif = "0.17"
 kbvm = "0.2"
 lz4_flex = { version = "0.11", default-features = false, features = ["std"] }
 memmap2 = "0.9"
 nucleo-matcher = "0.3"
-owo-colors = "4"
 png = "0.17"
 regex-lite = "0.1"
-russh = "0.54"
-russh-sftp = "2.1"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "pipe", "process", "pty", "shm", "termios", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 slotmap = "1"
-smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop"] }
 swash = "0.2"
 tempfile = "3"
 tokio = { version = "1", default-features = false, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
@@ -74,9 +66,9 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
-wayland-server = "0.31"
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 zeroize = { version = "1", features = ["derive"] }
+zune-jpeg = "0.4"
 
 kora-sys = { path = "crates/kora-sys" }
 klk-sys = { path = "crates/klk-sys" }
@@ -89,10 +81,17 @@ kora-draw = { path = "crates/kora-draw" }
 kora-wl = { path = "crates/kora-wl" }
 kora-vt = { path = "crates/kora-vt" }
 kora-ssh = { path = "crates/kora-ssh" }
+kora-bar = { path = "apps/kora-bar" }
+kora-shell = { path = "apps/kora-shell" }
+kora-launch = { path = "apps/kora-launch" }
+kora-shot = { path = "apps/kora-shot" }
 kora-notify = { path = "apps/kora-notify" }
-kora-osd = { path = "apps/kora-osd" }
 kora-clip = { path = "apps/kora-clip" }
+kora-osd = { path = "apps/kora-osd" }
 kora-polkit = { path = "apps/kora-polkit" }
+kora-lock = { path = "apps/kora-lock" }
+kora-wall = { path = "apps/kora-wall" }
+kora-ai = { path = "apps/kora-ai" }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -101,6 +100,7 @@ all = { level = "warn", priority = -1 }
 opt-level = "z"
 lto = "thin"
 codegen-units = 1
+panic = "abort"
 strip = "symbols"
 
 [profile.release.package.kora-draw]

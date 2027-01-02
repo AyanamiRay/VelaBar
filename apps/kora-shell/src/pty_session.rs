@@ -2,6 +2,8 @@
 //! with a dedicated reader thread and `KoraBar`/`KoraNotify` IPC event propagation.
 
 use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,6 +19,8 @@ pub struct PtyTerminalSession {
     pty: kora_sys::LinuxPty,
     #[cfg(target_os = "linux")]
     writer: std::fs::File,
+    #[cfg(unix)]
+    wake_rx: Option<UnixStream>,
     pub vt: Arc<Mutex<TerminalState>>,
     pub dirty: Arc<AtomicBool>,
     pub exited: Arc<AtomicBool>,
@@ -66,6 +70,15 @@ impl PtyTerminalSession {
         let exited_bg = Arc::clone(&exited);
         let pid_bg = pane_id.clone();
 
+        let (wake_rx, mut wake_tx) = match UnixStream::pair() {
+            Ok((rx, tx)) => {
+                let _ = rx.set_nonblocking(true);
+                let _ = tx.set_nonblocking(true);
+                (Some(rx), Some(tx))
+            }
+            Err(_) => (None, None),
+        };
+
         thread::Builder::new()
             .name(format!("kora-pty-{pane_id}"))
             .spawn(move || {
@@ -76,6 +89,9 @@ impl PtyTerminalSession {
                         Ok(0) | Err(_) => {
                             let _ = child.wait();
                             exited_bg.store(true, Ordering::SeqCst);
+                            if let Some(tx) = &mut wake_tx {
+                                let _ = tx.write_all(&[1]);
+                            }
                             break;
                         }
                         Ok(n) => {
@@ -85,6 +101,9 @@ impl PtyTerminalSession {
                                 guard.drain_events()
                             };
                             dirty_bg.store(true, Ordering::SeqCst);
+                            if let Some(tx) = &mut wake_tx {
+                                let _ = tx.write_all(&[1]);
+                            }
                             for ev in events {
                                 dispatch_vt_event_to_bus(&bus, &pid_bg, ev);
                             }
@@ -96,6 +115,7 @@ impl PtyTerminalSession {
         Ok(Self {
             pty,
             writer,
+            wake_rx,
             vt,
             dirty,
             exited,
@@ -103,6 +123,21 @@ impl PtyTerminalSession {
             prod_danger: false,
             read_only: false,
         })
+    }
+
+    #[cfg(unix)]
+    pub fn try_clone_wakeup_fd(&self) -> Option<OwnedFd> {
+        self.wake_rx
+            .as_ref()
+            .and_then(|rx| rx.try_clone().ok().map(Into::into))
+    }
+
+    #[cfg(unix)]
+    pub fn drain_wakeup_bytes(&mut self) {
+        if let Some(rx) = &mut self.wake_rx {
+            let mut tmp = [0u8; 64];
+            while matches!(rx.read(&mut tmp), Ok(n) if n > 0) {}
+        }
     }
 
     #[must_use]

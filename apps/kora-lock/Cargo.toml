@@ -25,3 +25,6 @@ kora-theme.workspace = true
 kora-wl.workspace = true
 zbus.workspace = true
 zeroize.workspace = true
+
+[lints]
+workspace = true

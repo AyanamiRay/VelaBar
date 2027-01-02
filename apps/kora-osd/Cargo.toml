@@ -21,3 +21,6 @@ kora-sys.workspace = true
 kora-theme.workspace = true
 kora-wl.workspace = true
 serde.workspace = true
+
+[lints]
+workspace = true

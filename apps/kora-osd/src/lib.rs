@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cli;
 use std::time::{Duration, Instant};
 
 use kora_draw::canvas::{CornerMaskTable, UiGlyph};
@@ -101,6 +102,14 @@ impl OsdController {
         self.active.as_ref()
     }
 
+    /// Exact duration until active OSD expires (`None` => `0 Hz` sleep).
+    #[must_use]
+    pub fn next_expiry(&self, now: Instant) -> Option<Duration> {
+        self.active
+            .as_ref()
+            .map(|st| st.expires_at.saturating_duration_since(now))
+    }
+
     /// Build the exact `kscreen-doctor` command for Pure KWin Display Switcher (`Meta+P`).
     #[must_use]
     pub fn display_switch_command(mode: DisplayMode) -> (&'static str, &'static [&'static str]) {
@@ -150,6 +159,17 @@ pub struct OsdWaylandHud {
 
 impl OsdWaylandHud {
     pub fn new(paths: &KoraPaths, kind: OsdKind, label: String, value: u8, muted: bool) -> Self {
+        Self::new_with_theme(paths, kind, label, value, muted, KoraTheme::for_mode(ThemeMode::Dark))
+    }
+
+    pub fn new_with_theme(
+        paths: &KoraPaths,
+        kind: OsdKind,
+        label: String,
+        value: u8,
+        muted: bool,
+        theme: KoraTheme,
+    ) -> Self {
         let fonts = MappedFontSet::load_or_discover(&paths.font_cache_file(), "Inter");
         Self {
             kind,
@@ -159,7 +179,7 @@ impl OsdWaylandHud {
             expires_at: Instant::now() + Duration::from_millis(1600),
             atlas: GlyphAtlas::new(fonts),
             corners: CornerMaskTable::new(),
-            theme: KoraTheme::for_mode(ThemeMode::Dark),
+            theme,
         }
     }
 

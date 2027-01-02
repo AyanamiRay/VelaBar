@@ -16,6 +16,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cli;
 pub mod wayland_app;
 
 use std::io::{BufRead, BufReader, Write};
@@ -280,11 +281,33 @@ fn extract_provider_text(provider: ProviderKind, val: &serde_json::Value) -> Opt
     }
 }
 
-/// Stream a chat completion via lazy `ureq` with `Esc` abort checking and offline Ollama fallback.
+/// Single conversation turn (`role` is `"user"` or `"assistant"`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+/// Stream a single-turn chat completion via lazy `ureq` with `Esc` abort & local Ollama fallback.
 pub fn stream_completion(
     cfg: &AiConfig,
     api_key: Option<&str>,
     prompt: &str,
+    cancel: &AtomicBool,
+    on_delta: impl FnMut(&str),
+) -> Result<String> {
+    let msgs = [ChatMessage {
+        role: "user".into(),
+        content: prompt.to_string(),
+    }];
+    stream_chat_completion(cfg, api_key, &msgs, cancel, on_delta)
+}
+
+/// Stream a multi-turn chat completion across OpenAI-compatible, Anthropic, or Gemini providers.
+pub fn stream_chat_completion(
+    cfg: &AiConfig,
+    api_key: Option<&str>,
+    messages: &[ChatMessage],
     cancel: &AtomicBool,
     mut on_delta: impl FnMut(&str),
 ) -> Result<String> {
@@ -293,7 +316,7 @@ pub fn stream_completion(
         &cfg.model,
         cfg.provider,
         api_key,
-        prompt,
+        messages,
         cancel,
         &mut on_delta,
     );
@@ -309,7 +332,7 @@ pub fn stream_completion(
                 &cfg.ollama_fallback_model,
                 ProviderKind::OpenAiCompatible,
                 None,
-                prompt,
+                messages,
                 cancel,
                 &mut on_delta,
             )
@@ -326,7 +349,7 @@ fn stream_provider_endpoint(
     model: &str,
     provider: ProviderKind,
     api_key: Option<&str>,
-    prompt: &str,
+    messages: &[ChatMessage],
     cancel: &AtomicBool,
     on_delta: &mut impl FnMut(&str),
 ) -> Result<String> {
@@ -334,17 +357,27 @@ fn stream_provider_endpoint(
         ProviderKind::OpenAiCompatible => serde_json::json!({
             "model": model,
             "stream": true,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
         }),
         ProviderKind::Anthropic => serde_json::json!({
             "model": model,
             "max_tokens": 4096,
             "stream": true,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
         }),
-        ProviderKind::Gemini => serde_json::json!({
-            "contents": [{"parts": [{"text": prompt}]}],
-        }),
+        ProviderKind::Gemini => {
+            let contents: Vec<serde_json::Value> = messages
+                .iter()
+                .map(|m| {
+                    let role = if m.role == "assistant" { "model" } else { "user" };
+                    serde_json::json!({
+                        "role": role,
+                        "parts": [{"text": m.content}],
+                    })
+                })
+                .collect();
+            serde_json::json!({ "contents": contents })
+        }
     };
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))

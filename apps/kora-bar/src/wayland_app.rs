@@ -6,6 +6,8 @@
 //! - IPC deafness when `kora-daemon` hosts the bus (polls non-blocking `IpcSubscription`)
 //! - HiDPI coordinate mismatch & KWin `SetBlurRegions` per-second thrashing.
 
+use std::os::fd::OwnedFd;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chrono::{Local, Timelike};
@@ -31,6 +33,7 @@ use crate::telemetry::{SystemTelemetry, TelemetrySampler};
 pub struct KoraBarWaylandApp {
     pub cfg: BarConfig,
     pub theme: KoraTheme,
+    themes_dir: PathBuf,
     atlas: GlyphAtlas,
     corners: CornerMaskTable,
     sampler: TelemetrySampler,
@@ -81,6 +84,7 @@ impl KoraBarWaylandApp {
 
         let mut app = Self {
             last_height: cfg.height_px as i32,
+            themes_dir: paths.themes_dir(),
             cfg,
             theme,
             atlas: GlyphAtlas::new(fonts),
@@ -137,31 +141,54 @@ impl KoraBarWaylandApp {
         }
     }
 
+    fn apply_theme_sync(
+        &mut self,
+        theme: kora_theme::palette::ThemeMode,
+        theme_name: &str,
+        accent_start: [u8; 4],
+        accent_end: [u8; 4],
+    ) {
+        self.theme = if !theme_name.trim().is_empty() {
+            KoraTheme::resolve(
+                theme_name,
+                &self.themes_dir,
+                theme == kora_theme::palette::ThemeMode::Light,
+                92,
+                false,
+            )
+        } else {
+            KoraTheme::for_mode(theme)
+        };
+        if accent_start[3] > 0 {
+            self.theme.accent_start = accent_start;
+        }
+        if accent_end[3] > 0 {
+            self.theme.accent_end = accent_end;
+        }
+        self.last_hash = None;
+    }
+
     fn handle_bus_message(&mut self, msg: BusMessage) -> bool {
         match msg {
             BusMessage::StateSnapshot {
                 theme,
+                theme_name,
                 accent_start,
                 accent_end,
                 screencast_active,
                 ..
             } => {
-                self.theme = KoraTheme::for_mode(theme);
-                self.theme.accent_start = accent_start;
-                self.theme.accent_end = accent_end;
+                self.apply_theme_sync(theme, &theme_name, accent_start, accent_end);
                 self.screencast_active = screencast_active;
-                self.last_hash = None;
             }
             BusMessage::AppearanceSync {
                 theme,
+                theme_name,
                 accent_start,
                 accent_end,
                 ..
             } => {
-                self.theme = KoraTheme::for_mode(theme);
-                self.theme.accent_start = accent_start;
-                self.theme.accent_end = accent_end;
-                self.last_hash = None;
+                self.apply_theme_sync(theme, &theme_name, accent_start, accent_end);
             }
             BusMessage::ScreencastState { active, .. } => {
                 self.screencast_active = active;
@@ -346,9 +373,37 @@ impl WaylandSurfaceApp for KoraBarWaylandApp {
                     cmds.push(SurfaceCommand::Redraw);
                 }
             }
+            SurfaceEvent::WakeupFd => {
+                if let Some(sub) = &mut self.ipc_sub {
+                    let msgs = sub.poll_messages();
+                    let dead = sub.is_disconnected();
+                    if dead {
+                        self.ipc_sub = None;
+                    }
+                    let mut should_exit = false;
+                    for env in msgs {
+                        if self.handle_bus_message(env.message) {
+                            should_exit = true;
+                        }
+                    }
+                    if should_exit {
+                        cmds.push(SurfaceCommand::Exit);
+                    } else {
+                        cmds.push(SurfaceCommand::Redraw);
+                    }
+                }
+            }
             SurfaceEvent::CloseRequested => cmds.push(SurfaceCommand::Exit),
             _ => {}
         }
+    }
+
+    fn extra_wakeup_fds(&self) -> Vec<OwnedFd> {
+        self.ipc_sub
+            .as_ref()
+            .and_then(|s| s.try_clone_fd().ok())
+            .into_iter()
+            .collect()
     }
 
     fn on_tick(&mut self, _now: Instant, cmds: &mut Vec<SurfaceCommand>) {

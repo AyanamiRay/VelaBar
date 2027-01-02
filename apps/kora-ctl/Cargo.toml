@@ -16,13 +16,20 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 ctrlc.workspace = true
+kora-ai.workspace = true
+kora-bar.workspace = true
 kora-clip.workspace = true
 kora-ipc.workspace = true
+kora-launch.workspace = true
+kora-lock.workspace = true
 kora-notify.workspace = true
 kora-osd.workspace = true
 kora-polkit.workspace = true
+kora-shell.workspace = true
+kora-shot.workspace = true
 kora-sys.workspace = true
 kora-theme.workspace = true
+kora-wall.workspace = true
 kora-wl.workspace = true
 serde.workspace = true
 tracing.workspace = true
@@ -31,3 +38,6 @@ zbus.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[lints]
+workspace = true

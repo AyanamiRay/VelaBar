@@ -15,9 +15,10 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-kora-ipc.workspace = true
 kora-redact.workspace = true
 kora-sys.workspace = true
-kora-wl.workspace = true
 serde.workspace = true
 zeroize.workspace = true
+
+[lints]
+workspace = true

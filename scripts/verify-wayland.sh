@@ -9,6 +9,13 @@ if [ ! -x "$BIN_DIR/kora" ]; then
     BIN_DIR="$TARGET_DIR/debug"
 fi
 
+# Ensure multicall symlinks exist when running against a single-binary `kora` build
+for applet in kora-bar kora-shell kora-launch kora-shot kora-notify kora-clip kora-osd kora-polkit kora-lock kora-wall kora-ai; do
+    if [ ! -e "$BIN_DIR/$applet" ] && [ -x "$BIN_DIR/kora" ]; then
+        ln -sf kora "$BIN_DIR/$applet"
+    fi
+done
+
 echo "==> Running Kora Desktop Ecosystem runtime, FD-leak, & zero-hidden-memfd gate"
 export KORA_HOME="$(mktemp -d)"
 trap 'rm -rf "$KORA_HOME"' EXIT
