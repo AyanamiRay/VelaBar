@@ -1,0 +1,30 @@
+[package]
+name = "kora-launch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "kora_launch"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kora-launch"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+kora-draw.workspace = true
+kora-input.workspace = true
+kora-ipc.workspace = true
+kora-redact.workspace = true
+kora-sys.workspace = true
+kora-theme.workspace = true
+kora-wl.workspace = true
+nucleo-matcher.workspace = true
+serde.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

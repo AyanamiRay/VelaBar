@@ -1,0 +1,17 @@
+[Unit]
+Description=KoraPolkit Pure-Wayland PolicyKit Authentication Agent
+PartOf=kora-desktop.target
+After=kora-daemon.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/kora-polkit doctor
+Restart=on-failure
+RestartSec=2s
+# INTENTIONALLY OMITS NoNewPrivileges=yes so Debian/Ubuntu setuid
+# /usr/lib/polkit-1/polkit-agent-helper-1 can authenticate against PolicyKit.
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=kora-desktop.target

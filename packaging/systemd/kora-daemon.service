@@ -1,0 +1,18 @@
+[Unit]
+Description=Kora 3-in-1 Desktop Services Daemon (IPC Hub, KoraNotify, KoraOSD, KoraClip)
+PartOf=kora-desktop.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/kora daemon
+Restart=on-failure
+RestartSec=1s
+NoNewPrivileges=yes
+PrivateTmp=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+
+[Install]
+WantedBy=kora-desktop.target

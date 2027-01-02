@@ -1,0 +1,32 @@
+[package]
+name = "kora-bar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "kora_bar"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kora-bar"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+ctrlc.workspace = true
+kora-draw.workspace = true
+kora-ipc.workspace = true
+kora-sys.workspace = true
+kora-theme.workspace = true
+kora-wl.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

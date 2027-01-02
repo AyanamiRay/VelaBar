@@ -1,0 +1,8 @@
+[Unit]
+Description=Kora Pure-Wayland Desktop Ecosystem Session
+PartOf=graphical-session.target
+After=graphical-session.target
+Wants=kora-daemon.service kora-bar.service kora-polkit.service kora-lock.service kora-wall.service
+
+[Install]
+WantedBy=graphical-session.target

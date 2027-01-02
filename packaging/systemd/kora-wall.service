@@ -1,0 +1,16 @@
+[Unit]
+Description=KoraWall Pure-Wayland Wallpaper & OKLCH Accent Daemon
+PartOf=kora-desktop.target
+After=kora-daemon.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/kora-wall status
+NoNewPrivileges=yes
+PrivateTmp=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=kora-desktop.target

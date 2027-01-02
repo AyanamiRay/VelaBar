@@ -1,0 +1,25 @@
+[package]
+name = "kora-lock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "kora_lock"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kora-lock"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+klk-sys.workspace = true
+kora-draw.workspace = true
+kora-input.workspace = true
+kora-ipc.workspace = true
+kora-sys.workspace = true
+kora-theme.workspace = true
+kora-wl.workspace = true
+zeroize.workspace = true

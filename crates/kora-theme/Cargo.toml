@@ -1,0 +1,22 @@
+[package]
+name = "kora-theme"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Unified XDG paths, zero-alloc EN/ZH i18n, 6 flagship themes, OKLCH KDE wallpaper extractor, GTK4/Qt accent bridge, Pinyin, and Lunar calendar for Kora"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+png.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=KoraLaunch
+Comment=Pure-Wayland fuzzy application, SSH, clipboard, calculator, and AI launcher
+Exec=/usr/bin/kora-launch open
+Icon=kora
+Terminal=false
+Categories=System;Utility;

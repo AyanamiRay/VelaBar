@@ -1,0 +1,25 @@
+[package]
+name = "kora-notify"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "kora_notify"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kora-notify"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+kora-draw.workspace = true
+kora-ipc.workspace = true
+kora-sys.workspace = true
+kora-theme.workspace = true
+kora-wl.workspace = true
+serde.workspace = true
+tracing.workspace = true
+zbus.workspace = true

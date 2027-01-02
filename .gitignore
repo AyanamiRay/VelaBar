@@ -1,7 +1,5 @@
-/target/
-/dist/
-**/*.rs.bk
+/target
+/dist
 *.deb
-*.log
 .DS_Store
 Thumbs.db

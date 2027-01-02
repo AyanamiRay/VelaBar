@@ -1,0 +1,15 @@
+[package]
+name = "klk-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Minimal isolated PAM / unix_chkpwd authentication helper boundary (<120 LOC) for KoraLock"
+
+[dependencies]
+kora-sys.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

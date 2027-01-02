@@ -1,0 +1,19 @@
+[Unit]
+Description=KoraLock Pure-Wayland ext_session_lock_v1 Screen Locker & Idle Watcher
+PartOf=kora-desktop.target
+After=kora-daemon.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/kora-lock doctor
+Restart=on-failure
+RestartSec=1s
+# INTENTIONALLY OMITS NoNewPrivileges=yes so setuid /sbin/unix_chkpwd can
+# verify user passwords in an isolated subprocess without linking libpam.
+# High OOM protection prevents the screen locker from ever being killed under memory pressure.
+OOMScoreAdjust=-900
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=kora-desktop.target

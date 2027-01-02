@@ -1,45 +1,97 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/sp-core",
-    "crates/sp-panel",
-    "crates/sp-cli",
+    "crates/kora-sys",
+    "crates/klk-sys",
+    "crates/kora-redact",
+    "crates/kora-vault",
+    "crates/kora-theme",
+    "crates/kora-ipc",
+    "crates/kora-input",
+    "crates/kora-draw",
+    "crates/kora-wl",
+    "crates/kora-vt",
+    "crates/kora-ssh",
+    "apps/kora-bar",
+    "apps/kora-shell",
+    "apps/kora-launch",
+    "apps/kora-shot",
+    "apps/kora-notify",
+    "apps/kora-clip",
+    "apps/kora-osd",
+    "apps/kora-polkit",
+    "apps/kora-lock",
+    "apps/kora-wall",
+    "apps/kora-ctl",
+    "apps/kora-ai",
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
-authors = ["Smooth Panel Contributors"]
-repository = "https://github.com/AyanamiRay/gnome-smooth-panel"
-description = "A fast, bug-free Rust taskbar manager for Debian replacing gnome-panel, inspired by SmooAI/smooth"
+authors = ["Kora Desktop Ecosystem Contributors"]
+repository = "https://github.com/AyanamiRay/Kora-Desktop-Ecosystem"
+description = "Pure-Wayland native Rust desktop shell & terminal ecosystem for KDE Plasma 6, Hyprland, and Sway"
 
 [workspace.dependencies]
 anstream = "0.6"
 anyhow = "1"
+argon2 = "0.5"
+bitflags = "2.4"
+calloop = "0.14"
+calloop-wayland-source = "0.4"
+chacha20poly1305 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
-cosmic-text = "0.12"
 ctrlc = { version = "3", features = ["termination"] }
+cursor-icon = "1.2"
+getrandom = "0.2"
 indicatif = "0.17"
+kbvm = "0.2"
+lz4_flex = { version = "0.11", default-features = false, features = ["std"] }
+memmap2 = "0.9"
+nucleo-matcher = "0.3"
 owo-colors = "4"
 png = "0.17"
-rustix = { version = "1", features = ["event", "fs", "termios"] }
+regex-lite = "0.1"
+russh = "0.54"
+russh-sftp = "2.1"
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "pipe", "process", "shm", "termios", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+slotmap = "1"
+smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop"] }
+swash = "0.2"
 tempfile = "3"
-tiny-skia = "0.11"
+tokio = { version = "1", default-features = false, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-x11rb = { version = "0.13", default-features = false, features = ["randr", "shm", "xinput"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-server = "0.31"
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+zeroize = { version = "1", features = ["derive"] }
 
-sp-core = { path = "crates/sp-core" }
-sp-panel = { path = "crates/sp-panel" }
-
-[workspace.lints.rust]
-unsafe_code = "forbid"
+kora-sys = { path = "crates/kora-sys" }
+klk-sys = { path = "crates/klk-sys" }
+kora-redact = { path = "crates/kora-redact" }
+kora-vault = { path = "crates/kora-vault" }
+kora-theme = { path = "crates/kora-theme" }
+kora-ipc = { path = "crates/kora-ipc" }
+kora-input = { path = "crates/kora-input" }
+kora-draw = { path = "crates/kora-draw" }
+kora-wl = { path = "crates/kora-wl" }
+kora-vt = { path = "crates/kora-vt" }
+kora-ssh = { path = "crates/kora-ssh" }
+kora-notify = { path = "apps/kora-notify" }
+kora-osd = { path = "apps/kora-osd" }
+kora-clip = { path = "apps/kora-clip" }
+kora-polkit = { path = "apps/kora-polkit" }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -49,3 +101,9 @@ opt-level = "z"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+[profile.release.package.kora-draw]
+opt-level = 3
+
+[profile.release.package.kora-vt]
+opt-level = 3

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=KoraAI
+Comment=Privacy-first Wayland AI assistant drawer with automatic secret redaction
+Exec=/usr/bin/kora-ai status
+Icon=kora
+Terminal=false
+Categories=Utility;Development;

@@ -1,0 +1,32 @@
+[package]
+name = "kora-ctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "kora_ctl"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kora"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+ctrlc.workspace = true
+kora-clip.workspace = true
+kora-ipc.workspace = true
+kora-notify.workspace = true
+kora-osd.workspace = true
+kora-polkit.workspace = true
+kora-sys.workspace = true
+kora-theme.workspace = true
+kora-wl.workspace = true
+serde.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

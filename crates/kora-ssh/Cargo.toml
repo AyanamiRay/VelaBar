@@ -1,0 +1,21 @@
+[package]
+name = "kora-ssh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+kora-ipc.workspace = true
+kora-sys.workspace = true
+kora-theme.workspace = true
+regex-lite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

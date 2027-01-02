@@ -1,0 +1,35 @@
+[package]
+name = "kora-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "kora_ai"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kora-ai"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+kora-draw.workspace = true
+kora-input.workspace = true
+kora-ipc.workspace = true
+kora-redact.workspace = true
+kora-sys.workspace = true
+kora-theme.workspace = true
+kora-vault.workspace = true
+kora-wl.workspace = true
+nucleo-matcher.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tracing.workspace = true
+ureq.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

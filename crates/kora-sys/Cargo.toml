@@ -1,0 +1,20 @@
+[package]
+name = "kora-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Minimal isolated OS primitives boundary (<150 LOC) for the Kora Desktop Ecosystem"
+
+[dependencies]
+memmap2.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

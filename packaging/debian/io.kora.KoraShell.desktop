@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=KoraShell
+GenericName=Terminal & SSH Workbench
+Comment=Pure-Wayland native terminal emulator and multiplexed SSH/SFTP workbench
+Exec=/usr/bin/kora-shell new
+Icon=kora
+Terminal=false
+StartupWMClass=io.kora.KoraShell
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;ssh;sftp;kora;
+Actions=Quake;
+
+[Desktop Action Quake]
+Name=Toggle Quake Dropdown
+Exec=/usr/bin/kora-shell quake toggle

@@ -1,0 +1,23 @@
+[package]
+name = "kora-clip"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "kora_clip"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kora-clip"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+kora-ipc.workspace = true
+kora-redact.workspace = true
+kora-sys.workspace = true
+kora-wl.workspace = true
+serde.workspace = true
+zeroize.workspace = true

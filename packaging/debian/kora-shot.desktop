@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=KoraShot
+Comment=Pure-Wayland screenshot, annotation, pin, and KoraAI vision capture tool
+Exec=/usr/bin/kora-shot capture
+Icon=kora
+Terminal=false
+Categories=Graphics;Utility;
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2

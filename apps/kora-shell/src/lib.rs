@@ -1,0 +1,9 @@
+//! KoraShell (`kora-shell` / `kshell`) — Pure-Wayland single-instance multi-window
+//! terminal emulator & SSH/SFTP operations workbench.
+
+#![forbid(unsafe_code)]
+
+pub mod guards;
+pub mod layout;
+pub mod logging;
+pub mod renderer;
