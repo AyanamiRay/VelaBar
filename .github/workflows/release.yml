@@ -28,7 +28,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
+          components: clippy, rustfmt, llvm-tools-preview
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -65,8 +65,16 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd artifacts
+          sha256sum kora-desktop_*.deb > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*.deb
+          files: |
+            artifacts/kora-desktop_*.deb
+            artifacts/SHA256SUMS.txt
           generate_release_notes: true

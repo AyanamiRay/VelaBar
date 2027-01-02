@@ -117,8 +117,8 @@ impl<'a> Canvas<'a> {
         for y in r.y..(r.y + r.h) {
             let row_start = ((y * self.width + r.x) * 4) as usize;
             let row_end = row_start + (r.w as usize) * 4;
-            for px in self.pixels[row_start..row_end].chunks_exact_mut(4) {
-                px.copy_from_slice(&raw_premul_bgra);
+            for px in self.pixels[row_start..row_end].as_chunks_mut::<4>().0 {
+                *px = raw_premul_bgra;
             }
         }
     }

@@ -347,7 +347,7 @@ pub fn decode_png_icon(path: &Path, max_dim: u32) -> Option<Arc<RgbaIcon>> {
 
     match info.color_type {
         png::ColorType::Rgba => {
-            for px in bytes.chunks_exact(4) {
+            for px in bytes.as_chunks::<4>().0 {
                 let a = u16::from(px[3]);
                 premul_bgra.push(((u16::from(px[2]) * a + 127) / 255) as u8);
                 premul_bgra.push(((u16::from(px[1]) * a + 127) / 255) as u8);
@@ -356,12 +356,12 @@ pub fn decode_png_icon(path: &Path, max_dim: u32) -> Option<Arc<RgbaIcon>> {
             }
         }
         png::ColorType::Rgb => {
-            for px in bytes.chunks_exact(3) {
+            for px in bytes.as_chunks::<3>().0 {
                 premul_bgra.extend_from_slice(&[px[2], px[1], px[0], 255]);
             }
         }
         png::ColorType::GrayscaleAlpha => {
-            for px in bytes.chunks_exact(2) {
+            for px in bytes.as_chunks::<2>().0 {
                 let a = u16::from(px[1]);
                 let v = ((u16::from(px[0]) * a + 127) / 255) as u8;
                 premul_bgra.extend_from_slice(&[v, v, v, px[1]]);

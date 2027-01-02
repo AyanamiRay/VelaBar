@@ -10,15 +10,28 @@ OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist}"
 mkdir -p "$OUT_DIR"
 cd "$ROOT_DIR"
 
-if [ "${KORA_PGO:-0}" = "1" ] && command -v llvm-profdata >/dev/null 2>&1; then
-    echo "==> Running 2-stage native PGO build ($ARCH, v$VERSION)"
+LLVM_PROFDATA=""
+RUST_HOST_TRIPLE="$(rustc -vV 2>/dev/null | awk '/host:/ {print $2}' || true)"
+RUST_SYSROOT="$(rustc --print sysroot 2>/dev/null || true)"
+if [ -n "$RUST_SYSROOT" ] && [ -n "$RUST_HOST_TRIPLE" ] && [ -x "$RUST_SYSROOT/lib/rustlib/$RUST_HOST_TRIPLE/bin/llvm-profdata" ]; then
+    LLVM_PROFDATA="$RUST_SYSROOT/lib/rustlib/$RUST_HOST_TRIPLE/bin/llvm-profdata"
+elif command -v llvm-profdata >/dev/null 2>&1; then
+    LLVM_PROFDATA="$(command -v llvm-profdata)"
+fi
+
+if [ "${KORA_PGO:-0}" = "1" ] && [ -n "$LLVM_PROFDATA" ]; then
+    echo "==> Running 2-stage native PGO build ($ARCH, v$VERSION) via $LLVM_PROFDATA"
     PGO_DIR="$(mktemp -d)"
-    RUSTFLAGS="-Cprofile-generate=$PGO_DIR" cargo build --release --workspace
-    BIN_DIR="$TARGET_DIR/release" bash "$ROOT_DIR/scripts/verify-wayland.sh"
-    llvm-profdata merge -o "$PGO_DIR/merged.profdata" "$PGO_DIR"
-    RUSTFLAGS="-Cprofile-use=$PGO_DIR/merged.profdata -Cllvm-args=-pgo-warn-missing-function=false" \
+    if RUSTFLAGS="-Cprofile-generate=$PGO_DIR" cargo build --release --workspace \
+        && BIN_DIR="$TARGET_DIR/release" bash "$ROOT_DIR/scripts/verify-wayland.sh" \
+        && "$LLVM_PROFDATA" merge -o "$PGO_DIR/merged.profdata" "$PGO_DIR" \
+        && RUSTFLAGS="-Cprofile-use=$PGO_DIR/merged.profdata -Cllvm-args=-pgo-warn-missing-function=false" cargo build --release --workspace; then
+        rm -rf "$PGO_DIR"
+    else
+        echo "WARNING: Native PGO stage failed (likely LLVM version mismatch); falling back to standard release build"
+        rm -rf "$PGO_DIR"
         cargo build --release --workspace
-    rm -rf "$PGO_DIR"
+    fi
 else
     echo "==> Building Kora Desktop Ecosystem release binaries ($ARCH, v$VERSION)"
     cargo build --release --workspace
@@ -36,6 +49,7 @@ for bin in kora-bar kora-shell kora-launch kora-shot kora-notify kora-clip kora-
 done
 
 STAGE="$(mktemp -d)"
+chmod 755 "$STAGE"
 trap 'rm -rf "$STAGE"' EXIT
 
 mkdir -p \
