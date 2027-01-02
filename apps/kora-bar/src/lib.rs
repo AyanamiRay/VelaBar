@@ -7,5 +7,7 @@
 pub mod config;
 pub mod layout;
 pub mod render;
+pub mod services;
 pub mod spawn;
 pub mod telemetry;
+pub mod wayland_app;

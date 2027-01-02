@@ -56,8 +56,13 @@ enum KdeCmd {
     Switch {
         #[arg(long, default_value = "progressive")]
         mode: String,
+        #[arg(long)]
+        apply: bool,
     },
-    Restore,
+    Restore {
+        #[arg(long)]
+        apply: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -97,19 +102,19 @@ fn main() -> Result<()> {
             Ok(())
         }
         Commands::Kde { action } => match action {
-            KdeCmd::Switch { mode } => {
+            KdeCmd::Switch { mode, apply } => {
                 let m = if mode.eq_ignore_ascii_case("pure-kwin") {
                     KdeSwitchMode::PureKwin
                 } else {
                     KdeSwitchMode::Progressive
                 };
-                for line in apply_kde_switch(&paths.home_dir, m, ThemeMode::Dark)? {
+                for line in apply_kde_switch(&paths.home_dir, m, ThemeMode::Dark, apply)? {
                     println!("  * {line}");
                 }
                 Ok(())
             }
-            KdeCmd::Restore => {
-                for line in restore_kde_defaults(&paths.home_dir)? {
+            KdeCmd::Restore { apply } => {
+                for line in restore_kde_defaults(&paths.home_dir, apply)? {
                     println!("  * {line}");
                 }
                 Ok(())

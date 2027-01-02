@@ -38,6 +38,15 @@ fn main() -> Result<()> {
         Commands::Open { prefix } => {
             let _ = KoraBusClient::default_for("kora-launch")
                 .send(BusMessage::LauncherOpen { prefix: prefix.clone() });
+            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                if let Ok(paths) = kora_theme::paths::KoraPaths::discover() {
+                    let app = kora_launch::wayland_app::KoraLaunchWaylandApp::new(&paths, &prefix);
+                    let role = kora_launch::wayland_app::KoraLaunchWaylandApp::surface_role();
+                    if kora_wl::run_wayland_app(role, app, None).is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
             println!("KoraLaunch overlay ready (prefix='{prefix}')");
             Ok(())
         }

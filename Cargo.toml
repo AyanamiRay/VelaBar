@@ -10,6 +10,7 @@ members = [
     "crates/kora-input",
     "crates/kora-draw",
     "crates/kora-wl",
+    "crates/kora-kit",
     "crates/kora-vt",
     "crates/kora-ssh",
     "apps/kora-bar",
@@ -57,7 +58,7 @@ png = "0.17"
 regex-lite = "0.1"
 russh = "0.54"
 russh-sftp = "2.1"
-rustix = { version = "1", features = ["event", "fs", "mm", "net", "pipe", "process", "shm", "termios", "time"] }
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "pipe", "process", "pty", "shm", "termios", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 slotmap = "1"

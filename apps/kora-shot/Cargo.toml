@@ -22,6 +22,7 @@ kora-theme.workspace = true
 kora-wl.workspace = true
 png.workspace = true
 serde.workspace = true
+zbus.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

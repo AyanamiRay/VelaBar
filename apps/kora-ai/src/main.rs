@@ -42,6 +42,11 @@ enum Commands {
         #[arg(default_value = "")]
         query: String,
     },
+    /// Open the right-anchored Wayland `Overlay` KoraAI drawer.
+    Drawer {
+        #[arg(long)]
+        context: Option<String>,
+    },
     /// Show configured provider and privacy status.
     Status,
 }
@@ -92,6 +97,15 @@ fn main() -> Result<()> {
             for h in hits.iter().take(10) {
                 println!("  [{}] {}", h.model, h.prompt);
             }
+            Ok(())
+        }
+        Commands::Drawer { context } => {
+            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                let app = kora_ai::wayland_app::KoraAiWaylandApp::new(&paths, cfg, context);
+                let role = kora_ai::wayland_app::KoraAiWaylandApp::surface_role();
+                return kora_wl::run_wayland_app(role, app, None);
+            }
+            println!("KoraAI drawer ready (WAYLAND_DISPLAY unavailable)");
             Ok(())
         }
         Commands::Status => {

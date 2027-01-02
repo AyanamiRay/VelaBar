@@ -9,6 +9,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod secret_service;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

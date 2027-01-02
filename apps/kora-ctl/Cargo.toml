@@ -27,6 +27,7 @@ kora-wl.workspace = true
 serde.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+zbus.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

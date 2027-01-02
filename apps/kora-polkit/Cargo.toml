@@ -15,10 +15,12 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+ctrlc.workspace = true
 kora-draw.workspace = true
 kora-input.workspace = true
 kora-ipc.workspace = true
 kora-sys.workspace = true
 kora-theme.workspace = true
 kora-wl.workspace = true
+zbus.workspace = true
 zeroize.workspace = true

@@ -6,4 +6,7 @@
 pub mod guards;
 pub mod layout;
 pub mod logging;
+pub mod pty_session;
 pub mod renderer;
+pub mod ux;
+pub mod wayland_app;

@@ -16,6 +16,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod logind;
+
 use std::collections::BTreeSet;
 
 use kora_input::TextInput;

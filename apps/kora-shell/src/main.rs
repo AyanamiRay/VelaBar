@@ -93,6 +93,22 @@ fn main() -> Result<()> {
             let dir = cwd
                 .or_else(|| std::env::current_dir().ok())
                 .unwrap_or_else(|| paths.home_dir.clone());
+            #[cfg(target_os = "linux")]
+            if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                if let Ok(sess) = kora_shell::pty_session::PtyTerminalSession::spawn_local_shell(
+                    "pane-1",
+                    100,
+                    30,
+                    Some(&dir),
+                    None,
+                ) {
+                    let app = kora_shell::wayland_app::KoraShellWaylandApp::new(&paths, sess);
+                    let role = kora_shell::wayland_app::KoraShellWaylandApp::toplevel_role();
+                    if kora_wl::run_wayland_app(role, app, None).is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
             println!(
                 "KoraShell v{} ready (mode={}, cwd={})",
                 env!("CARGO_PKG_VERSION"),

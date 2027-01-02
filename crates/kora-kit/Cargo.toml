@@ -1,0 +1,20 @@
+[package]
+name = "kora-kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared private foundation library (libkora_kit.so) bundling Kora core crates"
+
+[lib]
+name = "kora_kit"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kora-draw.workspace = true
+kora-input.workspace = true
+kora-ipc.workspace = true
+kora-redact.workspace = true
+kora-sys.workspace = true
+kora-theme.workspace = true
+kora-vault.workspace = true
+kora-wl.workspace = true

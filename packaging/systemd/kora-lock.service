@@ -5,7 +5,7 @@ After=kora-daemon.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/kora-lock doctor
+ExecStart=/usr/bin/kora-lock daemon
 Restart=on-failure
 RestartSec=1s
 # INTENTIONALLY OMITS NoNewPrivileges=yes so setuid /sbin/unix_chkpwd can

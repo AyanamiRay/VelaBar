@@ -10,6 +10,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod dbus;
+
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 

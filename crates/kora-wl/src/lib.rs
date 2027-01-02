@@ -14,6 +14,7 @@
 
 pub mod compositor;
 pub mod input_map;
+pub mod runtime;
 pub mod shm;
 
 pub use compositor::{
@@ -21,6 +22,9 @@ pub use compositor::{
     LayerSurfaceSpec, WindowEntry, WorkspaceEntry,
 };
 pub use input_map::{Modifiers, PureRustKeymap};
+pub use runtime::{
+    run_wayland_app, LayerAnchor, SurfaceCommand, SurfaceEvent, SurfaceRole, WaylandSurfaceApp,
+};
 pub use shm::ShmBufferSlot;
 
 /// Specification for a strictly valid `xdg_activation_v1` focus-stealing-prevention request.

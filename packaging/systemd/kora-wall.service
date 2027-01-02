@@ -4,9 +4,10 @@ PartOf=kora-desktop.target
 After=kora-daemon.service
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/bin/kora-wall status
+Type=simple
+ExecStart=/usr/bin/kora-wall daemon
+Restart=on-failure
+RestartSec=2s
 NoNewPrivileges=yes
 PrivateTmp=yes
 MemoryDenyWriteExecute=yes

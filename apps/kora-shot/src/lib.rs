@@ -10,6 +10,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod capture;
+
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};

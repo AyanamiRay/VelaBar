@@ -10,6 +10,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod agent;
+
 use std::path::{Path, PathBuf};
 
 use kora_input::TextInput;

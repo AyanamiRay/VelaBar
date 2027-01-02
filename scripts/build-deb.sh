@@ -8,10 +8,21 @@ TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist}"
 
 mkdir -p "$OUT_DIR"
-
-echo "==> Building Kora Desktop Ecosystem release binaries ($ARCH, v$VERSION)"
 cd "$ROOT_DIR"
-cargo build --release --workspace
+
+if [ "${KORA_PGO:-0}" = "1" ] && command -v llvm-profdata >/dev/null 2>&1; then
+    echo "==> Running 2-stage native PGO build ($ARCH, v$VERSION)"
+    PGO_DIR="$(mktemp -d)"
+    RUSTFLAGS="-Cprofile-generate=$PGO_DIR" cargo build --release --workspace
+    BIN_DIR="$TARGET_DIR/release" bash "$ROOT_DIR/scripts/verify-wayland.sh"
+    llvm-profdata merge -o "$PGO_DIR/merged.profdata" "$PGO_DIR"
+    RUSTFLAGS="-Cprofile-use=$PGO_DIR/merged.profdata -Cllvm-args=-pgo-warn-missing-function=false" \
+        cargo build --release --workspace
+    rm -rf "$PGO_DIR"
+else
+    echo "==> Building Kora Desktop Ecosystem release binaries ($ARCH, v$VERSION)"
+    cargo build --release --workspace
+fi
 
 RELEASE_BIN="$TARGET_DIR/release"
 
@@ -30,6 +41,7 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p \
     "$STAGE/DEBIAN" \
     "$STAGE/usr/bin" \
+    "$STAGE/usr/lib/kora" \
     "$STAGE/usr/share/applications" \
     "$STAGE/usr/share/icons/hicolor/scalable/apps" \
     "$STAGE/usr/lib/systemd/user" \
@@ -64,6 +76,11 @@ fi
 exit 0
 EOF
 chmod 755 "$STAGE/DEBIAN/postinst"
+
+# Install private shared library libkora_kit.so
+if [ -f "$RELEASE_BIN/libkora_kit.so" ]; then
+    install -Dm644 "$RELEASE_BIN/libkora_kit.so" "$STAGE/usr/lib/kora/libkora_kit.so"
+fi
 
 # Install all 12 binaries and non-conflicting short CLI aliases
 for pair in \

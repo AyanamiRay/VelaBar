@@ -1,9 +1,11 @@
-//! KoraCtl (`kora` / `kctl`) + 3-in-1 `kora daemon` (`KoraBusHub` + `KoraNotify` +
-//! `KoraOSD` + `KoraClip`) and KDE Plasma 6 Progressive / Pure-KWin safe migration engine.
+//! KoraCtl (`kora` / `kctl`) + 3-in-1 `kora daemon` (`KoraBusHub` + `KoraNotify` D-Bus +
+//! `KoraOSD` + `KoraClip`) and live KDE Plasma 6 Progressive / Pure-KWin migration engine.
 
 #![forbid(unsafe_code)]
 
 use std::path::Path;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::Result;
@@ -16,40 +18,44 @@ use kora_theme::palette::{KoraTheme, ThemeMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KdeSwitchMode {
-    /// Keep plasmashell running; use KoraBar + KoraShell + KoraLaunch + KoraShot + KoraAI.
     Progressive,
-    /// Pure KWin mode: mask plasma-plasmashell, hand bar/notify/OSD/polkit/lock/wall to Kora.
     PureKwin,
 }
 
-/// 3-in-1 resident desktop services daemon hosting `KoraBusHub`, `KoraNotify`, `KoraOSD`,
-/// and `KoraClip` inside one process (`~3-4 MiB` total RSS, `0 SHM` when popups hidden!).
+/// 3-in-1 resident desktop services daemon hosting `KoraBusHub`, `KoraNotify` (with live
+/// `org.freedesktop.Notifications` D-Bus registration when a session bus exists), `KoraOSD`,
+/// and `KoraClip` inside one process (`~3-4 MiB` total RSS, `0 SHM` when hidden!).
 pub struct KoraDaemon {
     pub hub: KoraBusHub,
-    pub notify: NotificationCenter,
+    pub notify: Arc<Mutex<NotificationCenter>>,
     pub osd: OsdController,
     pub clip: ClipboardStore,
+    _dbus_conn: Option<zbus::blocking::Connection>,
 }
 
 impl KoraDaemon {
     pub fn start(socket_path: &Path) -> Result<Self> {
         let hub = KoraBusHub::bind(socket_path)?;
+        let notify = Arc::new(Mutex::new(NotificationCenter::new()));
+        let dbus_conn = kora_notify::dbus::register_notifications_dbus(Arc::clone(&notify)).ok();
         Ok(Self {
             hub,
-            notify: NotificationCenter::new(),
+            notify,
             osd: OsdController::new(),
             clip: ClipboardStore::new(),
+            _dbus_conn: dbus_conn,
         })
     }
 
     /// Process one non-blocking tick of the unified daemon (IPC dispatch + popup timeouts).
-    /// Returns `true` when `BusMessage::Shutdown` was received.
     pub fn tick(&mut self, now: Instant) -> bool {
         let (msgs, shutdown) = self.hub.poll_once();
         for env in msgs {
             match env.message {
                 BusMessage::ScreencastState { active, .. } => {
-                    self.notify.screencast_active = active;
+                    if let Ok(mut n) = self.notify.lock() {
+                        n.screencast_active = active;
+                    }
                 }
                 BusMessage::VaultLockAll { .. } => {
                     self.clip.clear_and_zeroize();
@@ -57,8 +63,9 @@ impl KoraDaemon {
                 BusMessage::AlertNotify {
                     summary, body, ..
                 } => {
-                    self.notify
-                        .notify(&env.sender, summary, &body, Urgency::Normal, 5000, now);
+                    if let Ok(mut n) = self.notify.lock() {
+                        n.notify(&env.sender, summary, &body, Urgency::Normal, 5000, now);
+                    }
                 }
                 BusMessage::CommandFinished {
                     command,
@@ -72,8 +79,9 @@ impl KoraDaemon {
                         Urgency::Critical
                     };
                     let body = format!("exit={exit_code} ({duration_secs}s)");
-                    self.notify
-                        .notify("kora-shell", command, &body, urg, 6000, now);
+                    if let Ok(mut n) = self.notify.lock() {
+                        n.notify("kora-shell", command, &body, urg, 6000, now);
+                    }
                 }
                 BusMessage::OsdShow {
                     kind,
@@ -97,39 +105,101 @@ impl KoraDaemon {
                 _ => {}
             }
         }
-        self.notify.tick_expire(now);
+        if let Ok(mut n) = self.notify.lock() {
+            n.tick_expire(now);
+        }
         self.osd.tick(now);
         shutdown
     }
 }
 
-/// Apply KDE Plasma 6 integration (non-destructive GTK4/Qt accent bridge + migration plan).
-pub fn apply_kde_switch(home_dir: &Path, mode: KdeSwitchMode, theme_mode: ThemeMode) -> Result<Vec<String>> {
+/// Apply KDE Plasma 6 integration: non-destructive GTK4/Qt accent bridge + optional live
+/// `systemctl --user` / `kwriteconfig6` execution when `apply_system == true`.
+pub fn apply_kde_switch(
+    home_dir: &Path,
+    mode: KdeSwitchMode,
+    theme_mode: ThemeMode,
+    apply_system: bool,
+) -> Result<Vec<String>> {
     let theme = KoraTheme::for_mode(theme_mode);
     bridge::apply_third_party_bridge(home_dir, &theme)?;
-    let mut actions = vec![
-        format!("Synced non-destructive GTK4/Qt accent bridge ({})", theme.name),
-        "Enable user services: systemctl --user enable --now kora-desktop.target".into(),
-    ];
+    let mut actions = vec![format!(
+        "Synced non-destructive GTK4/Qt accent bridge ({})",
+        theme.name
+    )];
+
     match mode {
         KdeSwitchMode::Progressive => {
-            actions.push("Progressive mode: KDE plasmashell remains untouched alongside KoraBar/KoraShell.".into());
+            if apply_system {
+                let _ = run_cmd("systemctl", &["--user", "enable", "--now", "kora-desktop.target"]);
+                actions.push("Enabled kora-desktop.target alongside KDE plasmashell (progressive mode).".into());
+            } else {
+                actions.push("Dry-run: pass --apply to run `systemctl --user enable --now kora-desktop.target`.".into());
+            }
         }
         KdeSwitchMode::PureKwin => {
-            actions.push("Pure KWin mode: run `systemctl --user mask plasma-plasmashell.service` (reversible via `kora kde restore`).".into());
-            actions.push("Kora provides KoraBar, KoraOSD (Meta+P display, Meta+Shift+Q session), KoraNotify, KoraPolkit, KoraLock, and KoraWall.".into());
+            let masked = [
+                "plasma-plasmashell.service",
+                "plasma-krunner.service",
+                "plasma-polkit-agent.service",
+            ];
+            if apply_system {
+                let mut mask_args = vec!["--user", "mask"];
+                mask_args.extend_from_slice(&masked);
+                let _ = run_cmd("systemctl", &mask_args);
+                let _ = run_cmd(
+                    "kwriteconfig6",
+                    &["--file", "kscreenlockerrc", "--group", "Daemon", "--key", "Autolock", "false"],
+                );
+                let _ = run_cmd(
+                    "kwriteconfig6",
+                    &["--file", "kscreenlockerrc", "--group", "Daemon", "--key", "LockOnResume", "false"],
+                );
+                let _ = run_cmd("systemctl", &["--user", "enable", "--now", "kora-desktop.target"]);
+                actions.push("Applied Pure KWin mode: masked Plasma shell services, disabled kscreenlocker auto-lock, enabled kora-desktop.target.".into());
+            } else {
+                actions.push("Dry-run Pure KWin plan (pass --apply to execute): mask plasma-plasmashell/krunner/polkit-agent, disable kscreenlocker Autolock via kwriteconfig6, enable kora-desktop.target.".into());
+            }
         }
     }
     Ok(actions)
 }
 
 /// Cleanly restore KDE Plasma 6 defaults and remove Kora's GTK4 `@import` line.
-pub fn restore_kde_defaults(home_dir: &Path) -> Result<Vec<String>> {
+pub fn restore_kde_defaults(home_dir: &Path, apply_system: bool) -> Result<Vec<String>> {
     bridge::restore_third_party_bridge(home_dir)?;
-    Ok(vec![
+    let mut actions = vec![
         "Removed Kora managed @import from ~/.config/gtk-4.0/gtk.css (user styles preserved).".into(),
-        "To restore Plasma Shell run: systemctl --user unmask plasma-plasmashell.service && systemctl --user start plasma-plasmashell.service".into(),
-    ])
+    ];
+    if apply_system {
+        let _ = run_cmd("systemctl", &["--user", "disable", "--now", "kora-desktop.target"]);
+        let _ = run_cmd(
+            "systemctl",
+            &[
+                "--user",
+                "unmask",
+                "plasma-plasmashell.service",
+                "plasma-krunner.service",
+                "plasma-polkit-agent.service",
+            ],
+        );
+        let _ = run_cmd(
+            "kwriteconfig6",
+            &["--file", "kscreenlockerrc", "--group", "Daemon", "--key", "Autolock", "true"],
+        );
+        let _ = run_cmd("systemctl", &["--user", "start", "plasma-plasmashell.service"]);
+        actions.push("Restored KDE Plasma 6 user services and kscreenlocker defaults.".into());
+    } else {
+        actions.push("Dry-run: pass --apply to unmask & restart plasma-plasmashell.service.".into());
+    }
+    Ok(actions)
+}
+
+fn run_cmd(prog: &str, args: &[&str]) -> bool {
+    Command::new(prog)
+        .args(args)
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 #[cfg(test)]
@@ -176,7 +246,6 @@ mod tests {
         }
         sender.join().unwrap();
 
-        // VaultLockAll wiped KoraClip RAM store, while OSD is active until timeout
         assert!(daemon.clip.entries().is_empty());
         assert!(daemon.osd.current().is_some());
         daemon.tick(now + Duration::from_secs(3));

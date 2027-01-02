@@ -4,6 +4,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod wayland_app;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};

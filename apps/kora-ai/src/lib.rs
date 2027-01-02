@@ -14,6 +14,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod wayland_app;
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};

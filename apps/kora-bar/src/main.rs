@@ -179,6 +179,16 @@ fn main() -> Result<()> {
 }
 
 fn run_bar_loop(paths: &KoraPaths, cfg: &BarConfig, smoke_secs: Option<u64>) -> Result<()> {
+    // Prefer real live Wayland layer-shell runtime when WAYLAND_DISPLAY is live
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        let app = kora_bar::wayland_app::KoraBarWaylandApp::new(paths, cfg.clone());
+        let role = app.surface_role();
+        let max_rt = smoke_secs.map(Duration::from_secs);
+        if let Ok(()) = kora_wl::run_wayland_app(role, app, max_rt) {
+            return Ok(());
+        }
+    }
+
     let running = Arc::new(AtomicBool::new(true));
     let r = Arc::clone(&running);
     let _ = ctrlc::set_handler(move || {

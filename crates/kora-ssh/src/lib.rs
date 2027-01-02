@@ -7,10 +7,12 @@
 
 pub mod hosts;
 pub mod integration;
+pub mod runtime;
 pub mod sftp;
 pub mod tunnel;
 
 pub use hosts::{HostCatalog, HostEntry, PortForwardSpec};
 pub use integration::{remote_shell_integration_snippet, ShellKind};
-pub use sftp::{QuickEditSession, SftpTransferWindow, validate_safe_upload_path};
+pub use runtime::{ActiveSshSession, LazySshRuntime};
+pub use sftp::{validate_safe_upload_path, QuickEditSession, SftpTransferWindow};
 pub use tunnel::{check_local_port_available, detect_listening_port_hint, PortHint};

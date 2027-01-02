@@ -39,9 +39,10 @@ jobs:
       - name: Enforce zero Clippy warnings
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Build unified native Debian package (.deb)
+      - name: Build unified native Debian package (.deb) with native PGO when available
         env:
           DEB_ARCH: ${{ matrix.arch }}
+          KORA_PGO: "1"
         run: bash scripts/build-deb.sh
 
       - name: Run headless runtime & zero-hidden-memfd verification
