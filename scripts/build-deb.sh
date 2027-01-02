@@ -41,7 +41,6 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p \
     "$STAGE/DEBIAN" \
     "$STAGE/usr/bin" \
-    "$STAGE/usr/lib/kora" \
     "$STAGE/usr/share/applications" \
     "$STAGE/usr/share/icons/hicolor/scalable/apps" \
     "$STAGE/usr/lib/systemd/user" \
@@ -76,11 +75,6 @@ fi
 exit 0
 EOF
 chmod 755 "$STAGE/DEBIAN/postinst"
-
-# Install private shared library libkora_kit.so
-if [ -f "$RELEASE_BIN/libkora_kit.so" ]; then
-    install -Dm644 "$RELEASE_BIN/libkora_kit.so" "$STAGE/usr/lib/kora/libkora_kit.so"
-fi
 
 # Install all 12 binaries and non-conflicting short CLI aliases
 for pair in \

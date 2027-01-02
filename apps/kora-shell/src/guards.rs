@@ -148,7 +148,7 @@ impl BroadcastController {
             return false;
         }
         if let Some(start) = self.started_at {
-            if now.duration_since(start) >= self.timeout {
+            if now.saturating_duration_since(start) >= self.timeout {
                 self.disable();
                 return false;
             }

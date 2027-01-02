@@ -270,11 +270,15 @@ pub fn verify_peer_credentials(stream: &UnixStream) -> Result<PeerIdentity> {
     }
     let pid = cred.pid.as_raw_nonzero().get() as u32;
     let exe_path = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
-    let exe_name = exe_path
+    let raw_exe_name = exe_path
         .as_deref()
         .and_then(|p| p.file_name())
         .and_then(|s| s.to_str())
-        .unwrap_or("unknown")
+        .unwrap_or("unknown");
+    // Linux appends " (deleted)" to /proc/<pid>/exe symlinks while binaries are upgraded in-place
+    let exe_name = raw_exe_name
+        .strip_suffix(" (deleted)")
+        .unwrap_or(raw_exe_name)
         .to_string();
 
     // During `cargo test` the test harness binary shares the same UID and matches our current exe.
@@ -488,9 +492,11 @@ impl KoraBusHub {
         let mut shutdown = false;
         let reply = match &env.message {
             BusMessage::Subscribe { component } => {
-                let mut subs = self.subscribers.lock().unwrap();
-                if subs.len() >= MAX_SUBSCRIBERS {
-                    bail!("IPC hub reached max subscriber cap ({MAX_SUBSCRIBERS})");
+                {
+                    let subs = self.subscribers.lock().unwrap();
+                    if subs.len() >= MAX_SUBSCRIBERS {
+                        bail!("IPC hub reached max subscriber cap ({MAX_SUBSCRIBERS})");
+                    }
                 }
                 let id = {
                     let mut next = self.next_sub_id.lock().unwrap();
@@ -498,9 +504,14 @@ impl KoraBusHub {
                     *next += 1;
                     cur
                 };
+                // Build snapshot BEFORE holding `self.subscribers` lock to prevent self-deadlock!
                 let snap = self.build_snapshot_envelope();
                 stream.write_all(&encode_frame(&snap)?)?;
                 let _ = stream.set_nonblocking(true);
+                let mut subs = self.subscribers.lock().unwrap();
+                if subs.len() >= MAX_SUBSCRIBERS {
+                    bail!("IPC hub reached max subscriber cap ({MAX_SUBSCRIBERS})");
+                }
                 subs.insert(
                     id,
                     Subscriber {
@@ -665,6 +676,11 @@ impl KoraBusClient {
         Self::new(sock, sender)
     }
 
+    #[must_use]
+    pub fn socket_exists(&self) -> bool {
+        self.socket_path.exists()
+    }
+
     /// Send one request/event and wait for the hub's reply envelope.
     pub fn send(&self, message: BusMessage) -> Result<BusEnvelope> {
         let mut stream = UnixStream::connect(&self.socket_path)
@@ -675,6 +691,18 @@ impl KoraBusClient {
         stream.write_all(&encode_frame(&env)?)?;
         let mut reader = BufReader::new(stream);
         read_frame(&mut reader)?.context("Kora IPC hub closed connection without reply")
+    }
+
+    /// Non-blocking fire-and-forget event dispatch (never blocks when hub socket is absent or busy).
+    pub fn send_fire_and_forget(&self, message: BusMessage) -> Result<()> {
+        if !self.socket_path.exists() {
+            bail!("Kora IPC bus socket absent: {}", self.socket_path.display());
+        }
+        let mut stream = UnixStream::connect(&self.socket_path)?;
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(50)));
+        let env = BusEnvelope::new(&self.sender, message);
+        stream.write_all(&encode_frame(&env)?)?;
+        Ok(())
     }
 
     /// Open a persistent subscription stream with bounded exponential backoff retries.
@@ -715,6 +743,90 @@ impl KoraBusClient {
             self.socket_path.display(),
             last_err
         )
+    }
+
+    /// Open a non-blocking [`IpcSubscription`] suitable for polling inside single-threaded
+    /// Wayland `calloop` UI ticks without spawning extra threads or sleeping when the hub is offline.
+    pub fn subscribe_nonblocking(&self) -> Result<(IpcSubscription, BusEnvelope)> {
+        if !self.socket_path.exists() {
+            bail!("Kora IPC bus socket absent: {}", self.socket_path.display());
+        }
+        let mut stream = UnixStream::connect(&self.socket_path)
+            .with_context(|| format!("connecting to Kora IPC bus {}", self.socket_path.display()))?;
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(120)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(120)));
+        let env = BusEnvelope::new(
+            &self.sender,
+            BusMessage::Subscribe {
+                component: self.sender.clone(),
+            },
+        );
+        stream.write_all(&encode_frame(&env)?)?;
+        let mut reader = BufReader::new(stream);
+        let snapshot = read_frame(&mut reader)?.context("missing initial StateSnapshot from hub")?;
+        let stream = reader.into_inner();
+        stream.set_nonblocking(true)?;
+        Ok((
+            IpcSubscription {
+                stream,
+                read_buf: Vec::with_capacity(1024),
+                disconnected: false,
+            },
+            snapshot,
+        ))
+    }
+}
+
+/// Non-blocking IPC event stream polled from `WaylandSurfaceApp::on_tick`.
+pub struct IpcSubscription {
+    stream: UnixStream,
+    read_buf: Vec<u8>,
+    disconnected: bool,
+}
+
+impl IpcSubscription {
+    #[must_use]
+    pub const fn is_disconnected(&self) -> bool {
+        self.disconnected
+    }
+
+    /// Drain all complete newline-delimited `BusEnvelope` frames currently buffered in the kernel.
+    pub fn poll_messages(&mut self) -> Vec<BusEnvelope> {
+        let mut out = Vec::new();
+        if self.disconnected {
+            return out;
+        }
+        let mut chunk = [0u8; 4096];
+        loop {
+            match self.stream.read(&mut chunk) {
+                Ok(0) => {
+                    self.disconnected = true;
+                    break;
+                }
+                Ok(n) => {
+                    if self.read_buf.len() + n > MAX_FRAME_BYTES * 2 {
+                        self.read_buf.clear();
+                    }
+                    self.read_buf.extend_from_slice(&chunk[..n]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(_) => {
+                    self.disconnected = true;
+                    break;
+                }
+            }
+        }
+        while let Some(pos) = self.read_buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.read_buf.drain(..=pos).collect();
+            if line.len() <= MAX_FRAME_BYTES {
+                if let Ok(env) = serde_json::from_slice::<BusEnvelope>(&line) {
+                    if env.version == PROTOCOL_VERSION {
+                        out.push(env);
+                    }
+                }
+            }
+        }
+        out
     }
 }
 
@@ -774,6 +886,29 @@ mod tests {
                 ..
             }
         ));
+
+        // Verify Subscribe + non-blocking poll_messages works without deadlocking!
+        let sub_client = KoraBusClient::new(&sock, "kora-bar");
+        let sub_handle = std::thread::spawn(move || sub_client.subscribe_nonblocking().unwrap());
+        for _ in 0..40 {
+            let _ = hub.poll_once();
+            if sub_handle.is_finished() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (mut sub, initial_snap) = sub_handle.join().unwrap();
+        assert!(matches!(
+            initial_snap.message,
+            BusMessage::StateSnapshot {
+                screencast_active: true,
+                ..
+            }
+        ));
+        hub.broadcast(&BusEnvelope::new("kora-lock", BusMessage::VaultLockAll { reason: "test".into() }));
+        let polled = sub.poll_messages();
+        assert_eq!(polled.len(), 1);
+        assert!(matches!(polled[0].message, BusMessage::VaultLockAll { .. }));
     }
 
     #[test]

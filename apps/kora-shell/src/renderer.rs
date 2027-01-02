@@ -51,14 +51,14 @@ impl IdleAwareCursor {
 
     /// Returns `Some(visible)` if the cursor visibility changed, or `None` when idle (`0 Hz`).
     pub fn tick(&mut self, now: Instant) -> Option<bool> {
-        if now.duration_since(self.last_input) >= Duration::from_secs(10) {
+        if now.saturating_duration_since(self.last_input) >= Duration::from_secs(10) {
             if !self.blink_on {
                 self.blink_on = true;
                 return Some(true);
             }
             return None; // Frozen solid after 10s -> 0 Hz wakeups!
         }
-        if now.duration_since(self.last_toggle) >= Duration::from_millis(500) {
+        if now.saturating_duration_since(self.last_toggle) >= Duration::from_millis(500) {
             self.blink_on = !self.blink_on;
             self.last_toggle = now;
             return Some(self.blink_on);
@@ -83,8 +83,11 @@ pub struct CpuShmTermRenderer {
 
 impl CpuShmTermRenderer {
     #[must_use]
-    pub fn new(font_px: f32, scale_120: u32) -> Self {
-        let (cell_w, cell_h) = snap_cell_pitch(font_px * 0.6, font_px * 1.35, scale_120);
+    pub fn new(logical_font_px: f32, scale_120: u32) -> Self {
+        let clamped_scale = scale_120.max(60);
+        let (cell_w, cell_h) =
+            snap_cell_pitch(logical_font_px * 0.6, logical_font_px * 1.35, clamped_scale);
+        let font_px = logical_font_px * (clamped_scale as f32 / 120.0);
         Self {
             slot: ShmBufferSlot::new(),
             corners: CornerMaskTable::new(),
@@ -93,6 +96,7 @@ impl CpuShmTermRenderer {
             font_px,
         }
     }
+
     pub fn render_into_slot(
         &self,
         slot: &mut ShmBufferSlot,
@@ -101,8 +105,26 @@ impl CpuShmTermRenderer {
         theme: &KoraTheme,
         cursor_visible: bool,
     ) {
-        let w = (vt.cols() as u32).saturating_mul(self.cell_w).max(64);
-        let h = (vt.rows() as u32).saturating_mul(self.cell_h).max(32);
+        self.render_into_slot_with_banner(slot, vt, atlas, theme, cursor_visible, None, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_into_slot_with_banner(
+        &self,
+        slot: &mut ShmBufferSlot,
+        vt: &TerminalState,
+        atlas: &mut GlyphAtlas,
+        theme: &KoraTheme,
+        cursor_visible: bool,
+        target_phys_size: Option<(u32, u32)>,
+        warn_banner: Option<&str>,
+    ) {
+        let grid_w = (vt.cols() as u32).saturating_mul(self.cell_w).max(64);
+        let grid_h = (vt.rows() as u32).saturating_mul(self.cell_h).max(32);
+        let (w, h) = match target_phys_size {
+            Some((pw, ph)) => (pw.max(grid_w).max(64), ph.max(grid_h).max(32)),
+            None => (grid_w, grid_h),
+        };
         slot.ensure_size(w, h);
         let mut canvas = slot.canvas(&self.corners);
         let bg = kora_theme::palette::premul_argb8888(theme.surface_0);
@@ -139,14 +161,36 @@ impl CpuShmTermRenderer {
 
         if cursor_visible {
             let (cx, cy) = vt.cursor();
-            let rx = (cx as i32) * cw;
-            let ry = (cy as i32) * ch;
+            let bar_w = 2.max(cw / 5);
+            let rx = ((cx as i32) * cw).min((w as i32 - bar_w).max(0));
+            let ry = ((cy as i32) * ch).min((h as i32 - ch.max(2)).max(0));
             canvas.draw_elevated_pill(
-                Rect::new(rx, ry, 2.max(cw / 5), ch),
+                Rect::new(rx, ry, bar_w, ch),
                 1,
                 theme.accent_start,
                 None,
                 None,
+            );
+        }
+
+        if let Some(banner) = warn_banner {
+            let bh = (ch + 12).max(28);
+            let bw = (w as i32 - 16).max(48);
+            canvas.draw_elevated_pill(
+                Rect::new(8, 6, bw, bh),
+                8,
+                theme.surface_2,
+                Some(theme.specular_top),
+                Some(theme.danger),
+            );
+            canvas.draw_text_faded(
+                atlas,
+                banner,
+                18,
+                6 + (bh * 3) / 4,
+                (bw - 20).max(24),
+                (self.font_px * 0.92).max(11.0),
+                theme.danger,
             );
         }
 

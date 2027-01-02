@@ -1,5 +1,6 @@
 //! Live Wayland GUI window (`xdg_toplevel` or Quake `zwlr_layer_shell_v1`) wired directly
-//! to [`PtyTerminalSession`], [`CpuShmTermRenderer`], `kora-input` IME, and Prod/Paste guards.
+//! to [`PtyTerminalSession`], [`CpuShmTermRenderer`], `kora-input` IME, IPC bus events,
+//! Smart Paste Guard, and Prod Destructive-Command Soft Guard.
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -7,6 +8,7 @@ use std::time::{Duration, Instant};
 use kora_draw::font_cache::MappedFontSet;
 use kora_draw::glyph_atlas::GlyphAtlas;
 use kora_input::KeyEvent;
+use kora_ipc::{BusMessage, IpcSubscription, KoraBusClient};
 use kora_theme::palette::{KoraTheme, ThemeMode};
 use kora_theme::paths::KoraPaths;
 use kora_wl::{
@@ -14,7 +16,7 @@ use kora_wl::{
     WaylandSurfaceApp,
 };
 
-use crate::guards::inspect_prod_cursor_line;
+use crate::guards::{inspect_paste_payload, inspect_prod_cursor_line, is_trojan_bidi};
 use crate::pty_session::PtyTerminalSession;
 use crate::renderer::{CpuShmTermRenderer, IdleAwareCursor, TermRenderer};
 
@@ -25,18 +27,46 @@ pub struct KoraShellWaylandApp {
     theme: KoraTheme,
     cursor: IdleAwareCursor,
     last_prod_warn_line: Option<String>,
+    pending_paste: Option<String>,
+    warn_banner: Option<String>,
+    bus_client: KoraBusClient,
+    bus_sub: Option<IpcSubscription>,
+    last_sub_attempt: Instant,
+    is_quake: bool,
 }
 
 impl KoraShellWaylandApp {
     pub fn new(paths: &KoraPaths, session: PtyTerminalSession) -> Self {
+        Self::new_with_mode(paths, session, false)
+    }
+
+    pub fn new_with_mode(paths: &KoraPaths, session: PtyTerminalSession, is_quake: bool) -> Self {
         let fonts = MappedFontSet::load_or_discover(&paths.font_cache_file(), "JetBrains Mono");
+        let bus_client = KoraBusClient::new(paths.bus_socket(), "kora-shell");
+        let mut theme = KoraTheme::for_mode(ThemeMode::Dark);
+        let bus_sub = match bus_client.subscribe_nonblocking() {
+            Ok((sub, snap)) => {
+                if let BusMessage::StateSnapshot { theme: mode, .. } = snap.message {
+                    theme = KoraTheme::for_mode(mode);
+                }
+                Some(sub)
+            }
+            Err(_) => None,
+        };
+        let now = Instant::now();
         Self {
             session,
             renderer: CpuShmTermRenderer::new(14.0, 120),
             atlas: GlyphAtlas::new(fonts),
-            theme: KoraTheme::for_mode(ThemeMode::Dark),
-            cursor: IdleAwareCursor::new(Instant::now()),
+            theme,
+            cursor: IdleAwareCursor::new(now),
             last_prod_warn_line: None,
+            pending_paste: None,
+            warn_banner: None,
+            bus_client,
+            bus_sub,
+            last_sub_attempt: now,
+            is_quake,
         }
     }
 
@@ -64,6 +94,58 @@ impl KoraShellWaylandApp {
             request_blur: true,
         }
     }
+
+    fn poll_ipc(&mut self, now: Instant, cmds: &mut Vec<SurfaceCommand>) {
+        if self.bus_sub.is_none()
+            && now.saturating_duration_since(self.last_sub_attempt) >= Duration::from_secs(2)
+        {
+            self.last_sub_attempt = now;
+            if let Ok((sub, snap)) = self.bus_client.subscribe_nonblocking() {
+                if let BusMessage::StateSnapshot { theme: mode, .. } = snap.message {
+                    self.theme = KoraTheme::for_mode(mode);
+                    cmds.push(SurfaceCommand::Redraw);
+                }
+                self.bus_sub = Some(sub);
+            }
+        }
+        let Some(sub) = &mut self.bus_sub else {
+            return;
+        };
+        let envelopes = sub.poll_messages();
+        if sub.is_disconnected() {
+            self.bus_sub = None;
+        }
+        for env in envelopes {
+            match env.message {
+                BusMessage::AppearanceSync { theme, .. }
+                | BusMessage::StateSnapshot { theme, .. } => {
+                    self.theme = KoraTheme::for_mode(theme);
+                    cmds.push(SurfaceCommand::Redraw);
+                }
+                BusMessage::ShellInsertCommand { command, pane_id }
+                    if pane_id
+                        .as_deref()
+                        .is_none_or(|target| target == self.session.pane_id) =>
+                {
+                    // Strictly guarantee zero CR/LF so inserted commands NEVER auto-execute!
+                    let safe: String = command
+                        .chars()
+                        .filter(|&c| c != '\r' && c != '\n')
+                        .collect();
+                    if !safe.is_empty() {
+                        #[cfg(target_os = "linux")]
+                        let _ = self.session.write_input(safe.as_bytes());
+                        cmds.push(SurfaceCommand::Redraw);
+                    }
+                }
+                BusMessage::QuakeToggle if self.is_quake => {
+                    cmds.push(SurfaceCommand::HideAndReleaseShm);
+                    cmds.push(SurfaceCommand::Exit);
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 impl WaylandSurfaceApp for KoraShellWaylandApp {
@@ -87,22 +169,52 @@ impl WaylandSurfaceApp for KoraShellWaylandApp {
             }
             SurfaceEvent::Key { event, .. } => {
                 self.cursor.on_input(now);
-                if event == KeyEvent::Enter && self.session.prod_danger {
-                    let line = self
-                        .session
-                        .vt
-                        .lock()
-                        .map(|g| g.current_cursor_line())
-                        .unwrap_or_default();
-                    if inspect_prod_cursor_line(&line).is_some()
-                        && self.last_prod_warn_line.as_deref() != Some(line.as_str())
-                    {
-                        // Soft guard: require a second Enter confirmation on destructive prod command!
-                        self.last_prod_warn_line = Some(line);
+                let is_submit_key = matches!(
+                    event,
+                    KeyEvent::Enter
+                        | KeyEvent::Ctrl('m')
+                        | KeyEvent::Ctrl('M')
+                        | KeyEvent::Ctrl('j')
+                        | KeyEvent::Ctrl('J')
+                );
+                if event == KeyEvent::Escape
+                    && (self.pending_paste.is_some() || self.warn_banner.is_some())
+                {
+                    self.pending_paste = None;
+                    self.last_prod_warn_line = None;
+                    self.warn_banner = None;
+                    cmds.push(SurfaceCommand::Redraw);
+                    return;
+                }
+                if is_submit_key {
+                    if let Some(sanitized_paste) = self.pending_paste.take() {
+                        self.warn_banner = None;
+                        #[cfg(target_os = "linux")]
+                        let _ = self.session.write_input(sanitized_paste.as_bytes());
                         cmds.push(SurfaceCommand::Redraw);
                         return;
                     }
-                    self.last_prod_warn_line = None;
+                    if self.session.prod_danger {
+                        let line = self
+                            .session
+                            .vt
+                            .lock()
+                            .map(|g| g.current_cursor_line())
+                            .unwrap_or_default();
+                        if let Some(pat) = inspect_prod_cursor_line(&line) {
+                            if self.last_prod_warn_line.as_deref() != Some(line.as_str()) {
+                                // Soft guard: require a second Enter confirmation on destructive prod command!
+                                self.last_prod_warn_line = Some(line);
+                                self.warn_banner = Some(format!(
+                                    "PROD GUARD [{pat}]: Press Enter again to confirm or Esc to dismiss"
+                                ));
+                                cmds.push(SurfaceCommand::Redraw);
+                                return;
+                            }
+                        }
+                        self.last_prod_warn_line = None;
+                        self.warn_banner = None;
+                    }
                 }
                 if let Some(bytes) = key_event_to_vt_bytes(&event) {
                     #[cfg(target_os = "linux")]
@@ -112,6 +224,18 @@ impl WaylandSurfaceApp for KoraShellWaylandApp {
             }
             SurfaceEvent::ImeCommit { text } => {
                 self.cursor.on_input(now);
+                if text.chars().count() > 1 || text.chars().any(is_trojan_bidi) {
+                    let insp = inspect_paste_payload(&text);
+                    if insp.requires_confirmation() {
+                        self.warn_banner = Some(format!(
+                            "PASTE GUARD ({:?}): Press Enter to insert sanitized paste or Esc to cancel",
+                            insp.risks
+                        ));
+                        self.pending_paste = Some(insp.sanitized_text);
+                        cmds.push(SurfaceCommand::Redraw);
+                        return;
+                    }
+                }
                 #[cfg(target_os = "linux")]
                 let _ = self.session.write_input(text.as_bytes());
                 cmds.push(SurfaceCommand::Redraw);
@@ -126,6 +250,7 @@ impl WaylandSurfaceApp for KoraShellWaylandApp {
             cmds.push(SurfaceCommand::Exit);
             return;
         }
+        self.poll_ipc(now, cmds);
         let pty_dirty = self.session.dirty.swap(false, Ordering::SeqCst);
         let cursor_changed = self.cursor.tick(now).is_some();
         if pty_dirty || cursor_changed {
@@ -142,16 +267,23 @@ impl WaylandSurfaceApp for KoraShellWaylandApp {
         }
     }
 
-    fn render(&mut self, slot: &mut ShmBufferSlot, _width: u32, _height: u32, _scale_120: u32) -> bool {
+    fn render(&mut self, slot: &mut ShmBufferSlot, width: u32, height: u32, _scale_120: u32) -> bool {
         let Ok(vt) = self.session.vt.lock() else {
             return false;
         };
         if vt.is_synchronized_output() {
             return false;
         }
-        // Render directly into the zero-copy Wayland ShmBufferSlot (zero CornerMaskTable rebuild, zero double copy!)
-        self.renderer
-            .render_into_slot(slot, &vt, &mut self.atlas, &self.theme, self.cursor.is_visible());
+        // Render directly into the zero-copy Wayland ShmBufferSlot at exact physical surface dimensions!
+        self.renderer.render_into_slot_with_banner(
+            slot,
+            &vt,
+            &mut self.atlas,
+            &self.theme,
+            self.cursor.is_visible(),
+            Some((width, height)),
+            self.warn_banner.as_deref(),
+        );
         true
     }
 }

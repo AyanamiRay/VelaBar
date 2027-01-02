@@ -173,7 +173,7 @@ impl StallWatcher {
 
     #[must_use]
     pub fn check_stalled(&mut self, now: Instant) -> bool {
-        if !self.notified && now.duration_since(self.last_output) >= self.threshold {
+        if !self.notified && now.saturating_duration_since(self.last_output) >= self.threshold {
             self.notified = true;
             return true;
         }

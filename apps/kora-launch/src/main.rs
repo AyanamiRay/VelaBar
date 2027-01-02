@@ -36,8 +36,6 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command.unwrap_or(Commands::Open { prefix: String::new() }) {
         Commands::Open { prefix } => {
-            let _ = KoraBusClient::default_for("kora-launch")
-                .send(BusMessage::LauncherOpen { prefix: prefix.clone() });
             if std::env::var_os("WAYLAND_DISPLAY").is_some() {
                 if let Ok(paths) = kora_theme::paths::KoraPaths::discover() {
                     let app = kora_launch::wayland_app::KoraLaunchWaylandApp::new(&paths, &prefix);

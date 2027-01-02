@@ -407,13 +407,18 @@ impl TextInput {
 
     fn prev_word_boundary(&self, idx: usize) -> usize {
         let prefix = &self.buf[..idx];
-        let trimmed = prefix.trim_end();
+        let is_delim = |c: char| c.is_whitespace() || matches!(c, '/' | '-' | '_' | '.');
+        let trimmed = prefix.trim_end_matches(is_delim);
         if trimmed.is_empty() {
             return 0;
         }
+        // Advance by `ch.len_utf8()` (NOT `+ 1`!) so multi-byte Unicode whitespace like `\u{3000}`
+        // always lands on a valid UTF-8 character boundary.
         trimmed
-            .rfind(|c: char| c.is_whitespace() || matches!(c, '/' | '-' | '_' | '.'))
-            .map(|pos| pos + 1)
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| is_delim(c))
+            .map(|(pos, c)| pos + c.len_utf8())
             .unwrap_or(0)
     }
 }
@@ -431,13 +436,16 @@ mod tests {
         assert_eq!(inp.commit_str("中"), InputAction::Changed);
         assert_eq!(inp.text(), "hello 世界中");
 
-        // Ctrl+W removes last word
+        // Ctrl+W removes last word; Ctrl+Z undoes word deletion
         assert_eq!(inp.handle_key(KeyEvent::Ctrl('w')), InputAction::Changed);
         assert_eq!(inp.text(), "hello ");
-
-        // Ctrl+Z undoes word deletion
         assert_eq!(inp.handle_key(KeyEvent::Ctrl('z')), InputAction::Changed);
         assert_eq!(inp.text(), "hello 世界中");
+
+        // Multi-byte CJK fullwidth space `\u{3000}` and trailing `/` never panic or stall Ctrl+W
+        inp.set_text("甲\u{3000}乙丙/");
+        assert_eq!(inp.handle_key(KeyEvent::Ctrl('w')), InputAction::Changed);
+        assert_eq!(inp.text(), "甲\u{3000}");
 
         // Unified navigation
         assert_eq!(inp.handle_key(KeyEvent::Ctrl('j')), InputAction::SelectNext);

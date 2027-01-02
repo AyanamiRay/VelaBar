@@ -47,7 +47,7 @@ impl PtyTerminalSession {
             ("KORA_SHELL", "1"),
             ("KORA_PANE_ID", &pane_id),
         ];
-        let _child = pty
+        let mut child = pty
             .spawn_child(prog, &args, cwd, &extra_env)
             .with_context(|| format!("spawning PTY child '{prog}'"))?;
 
@@ -74,12 +74,13 @@ impl PtyTerminalSession {
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) | Err(_) => {
+                            let _ = child.wait();
                             exited_bg.store(true, Ordering::SeqCst);
                             break;
                         }
                         Ok(n) => {
                             let events = {
-                                let mut guard = vt_bg.lock().unwrap();
+                                let mut guard = vt_bg.lock().unwrap_or_else(|e| e.into_inner());
                                 guard.feed_bytes(&buf[..n]);
                                 guard.drain_events()
                             };
@@ -102,6 +103,12 @@ impl PtyTerminalSession {
             prod_danger: false,
             read_only: false,
         })
+    }
+
+    #[must_use]
+    pub fn with_prod_danger(mut self, prod_danger: bool) -> Self {
+        self.prod_danger = prod_danger;
+        self
     }
 
     #[cfg(target_os = "linux")]
@@ -127,7 +134,7 @@ impl PtyTerminalSession {
 fn dispatch_vt_event_to_bus(bus: &KoraBusClient, pane_id: &str, ev: VtEvent) {
     match ev {
         VtEvent::Bell => {
-            let _ = bus.send(BusMessage::AlertNotify {
+            let _ = bus.send_fire_and_forget(BusMessage::AlertNotify {
                 pane_id: pane_id.into(),
                 kind: AlertKind::Bell,
                 summary: "KoraShell Bell".into(),
@@ -141,7 +148,7 @@ fn dispatch_vt_event_to_bus(bus: &KoraBusClient, pane_id: &str, ev: VtEvent) {
                 3 => ProgressState::Indeterminate,
                 _ => ProgressState::Normal,
             };
-            let _ = bus.send(BusMessage::ProgressUpdate {
+            let _ = bus.send_fire_and_forget(BusMessage::ProgressUpdate {
                 pane_id: pane_id.into(),
                 title: "KoraShell".into(),
                 percent: p.percent,
@@ -151,7 +158,7 @@ fn dispatch_vt_event_to_bus(bus: &KoraBusClient, pane_id: &str, ev: VtEvent) {
         VtEvent::CommandFinished(block)
             if block.duration_ms >= 5000 || block.exit_code.unwrap_or(0) != 0 =>
         {
-            let _ = bus.send(BusMessage::CommandFinished {
+            let _ = bus.send_fire_and_forget(BusMessage::CommandFinished {
                 pane_id: pane_id.into(),
                 command: block.command,
                 exit_code: block.exit_code.unwrap_or(0),

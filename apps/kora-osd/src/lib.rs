@@ -1,13 +1,22 @@
 //! KoraOSD (`kora-osd` / `kosd`) — Click-through Wayland HUD overlay for Volume,
 //! Brightness, Power Profile, CapsLock, plus Pure KWin `Meta+P` Display Switcher and
-//! `Meta+Shift+Q` Session Power Menu (embeddable inside `kora-daemon`).
+//! `Meta+Shift+Q` Session Power Menu (embeddable inside `kora-daemon` or standalone).
 
 #![forbid(unsafe_code)]
 
 use std::time::{Duration, Instant};
 
+use kora_draw::canvas::{CornerMaskTable, UiGlyph};
+use kora_draw::font_cache::MappedFontSet;
+use kora_draw::glyph_atlas::GlyphAtlas;
+use kora_draw::Rect;
 use kora_ipc::OsdKind;
-use kora_wl::ShmBufferSlot;
+use kora_theme::palette::{KoraTheme, ThemeMode};
+use kora_theme::paths::KoraPaths;
+use kora_wl::{
+    LayerAnchor, LayerKind, ShmBufferSlot, SurfaceCommand, SurfaceEvent, SurfaceRole,
+    WaylandSurfaceApp,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,27 +101,167 @@ impl OsdController {
         self.active.as_ref()
     }
 
-    /// Build the exact `kscreen-doctor` / `loginctl` command for Pure KWin Display Switcher (`Meta+P`).
+    /// Build the exact `kscreen-doctor` command for Pure KWin Display Switcher (`Meta+P`).
     #[must_use]
     pub fn display_switch_command(mode: DisplayMode) -> (&'static str, &'static [&'static str]) {
         match mode {
-            DisplayMode::Mirror => ("kscreen-doctor", &["output.eDP-1.enable", "output.HDMI-A-1.enable"]),
+            DisplayMode::Mirror => (
+                "kscreen-doctor",
+                &["output.eDP-1.enable", "output.HDMI-A-1.enable"],
+            ),
             DisplayMode::Extend => ("kscreen-doctor", &["output.HDMI-A-1.position.1920,0"]),
-            DisplayMode::ExternalOnly => ("kscreen-doctor", &["output.eDP-1.disable", "output.HDMI-A-1.enable"]),
-            DisplayMode::InternalOnly => ("kscreen-doctor", &["output.eDP-1.enable", "output.HDMI-A-1.disable"]),
+            DisplayMode::ExternalOnly => (
+                "kscreen-doctor",
+                &["output.eDP-1.disable", "output.HDMI-A-1.enable"],
+            ),
+            DisplayMode::InternalOnly => (
+                "kscreen-doctor",
+                &["output.eDP-1.enable", "output.HDMI-A-1.disable"],
+            ),
         }
     }
 
     /// Build the session power action command (`Meta+Shift+Q` Session Power Menu).
     #[must_use]
-    pub fn session_action_command(action: SessionAction) -> (&'static str, &'static [&'static str]) {
+    pub fn session_action_command(
+        action: SessionAction,
+    ) -> (&'static str, &'static [&'static str]) {
         match action {
             SessionAction::Lock => ("kora-lock", &["lock"]),
-            SessionAction::Logout => ("loginctl", &["terminate-user", ""]),
+            SessionAction::Logout => ("loginctl", &["terminate-session", "self"]),
             SessionAction::Suspend => ("systemctl", &["suspend"]),
             SessionAction::Reboot => ("systemctl", &["reboot"]),
             SessionAction::Shutdown => ("systemctl", &["poweroff"]),
         }
+    }
+}
+
+/// Live click-through Wayland HUD surface (`empty wl_input_region`, auto-exits freeing SHM).
+pub struct OsdWaylandHud {
+    kind: OsdKind,
+    label: String,
+    value: u8,
+    muted: bool,
+    expires_at: Instant,
+    atlas: GlyphAtlas,
+    corners: CornerMaskTable,
+    theme: KoraTheme,
+}
+
+impl OsdWaylandHud {
+    pub fn new(paths: &KoraPaths, kind: OsdKind, label: String, value: u8, muted: bool) -> Self {
+        let fonts = MappedFontSet::load_or_discover(&paths.font_cache_file(), "Inter");
+        Self {
+            kind,
+            label,
+            value: value.min(100),
+            muted,
+            expires_at: Instant::now() + Duration::from_millis(1600),
+            atlas: GlyphAtlas::new(fonts),
+            corners: CornerMaskTable::new(),
+            theme: KoraTheme::for_mode(ThemeMode::Dark),
+        }
+    }
+
+    #[must_use]
+    pub fn surface_role() -> SurfaceRole {
+        SurfaceRole::Layer {
+            namespace: "kora-osd".into(),
+            layer: LayerKind::Overlay,
+            anchor: LayerAnchor::CENTERED,
+            width: 268,
+            height: 64,
+            exclusive_zone: 0,
+            exclusive_keyboard: false,
+            click_through: true,
+            request_blur: true,
+        }
+    }
+}
+
+impl WaylandSurfaceApp for OsdWaylandHud {
+    fn on_event(&mut self, ev: SurfaceEvent, cmds: &mut Vec<SurfaceCommand>) {
+        if matches!(ev, SurfaceEvent::Configured { .. }) {
+            cmds.push(SurfaceCommand::Redraw);
+        } else if matches!(ev, SurfaceEvent::CloseRequested) {
+            cmds.push(SurfaceCommand::HideAndReleaseShm);
+            cmds.push(SurfaceCommand::Exit);
+        }
+    }
+
+    fn on_tick(&mut self, now: Instant, cmds: &mut Vec<SurfaceCommand>) {
+        if now >= self.expires_at {
+            cmds.push(SurfaceCommand::HideAndReleaseShm);
+            cmds.push(SurfaceCommand::Exit);
+        }
+    }
+
+    fn tick_interval(&self) -> Option<Duration> {
+        Some(Duration::from_millis(200))
+    }
+
+    fn render(&mut self, slot: &mut ShmBufferSlot, width: u32, height: u32, scale_120: u32) -> bool {
+        slot.ensure_size(width, height);
+        let s = (scale_120.max(60) as f32) / 120.0;
+        let sc = |v: i32| ((v as f32) * s).round() as i32;
+        let (w, h) = (width as i32, height as i32);
+        let mut canvas = slot.canvas(&self.corners);
+        canvas.clear_rect(Rect::new(0, 0, w, h), [0, 0, 0, 0]);
+        canvas.draw_elevated_pill(
+            Rect::new(0, 0, w, h),
+            sc(14),
+            self.theme.popup_bg,
+            Some(self.theme.specular_top),
+            Some(self.theme.border),
+        );
+        let icon = match self.kind {
+            OsdKind::Volume if self.muted => UiGlyph::Muted,
+            OsdKind::Volume => UiGlyph::Volume,
+            OsdKind::PowerProfile => UiGlyph::Power,
+            OsdKind::CapsLock => UiGlyph::Lock,
+            OsdKind::Brightness => UiGlyph::SparkleAi,
+            OsdKind::KeyboardLayout | OsdKind::Custom => UiGlyph::Search,
+        };
+        let accent = if self.muted {
+            self.theme.text_muted
+        } else {
+            self.theme.accent_start
+        };
+        canvas.draw_ui_glyph(icon, Rect::new(sc(16), sc(18), sc(24), sc(24)), accent);
+        let text = if self.muted {
+            format!("{} · Muted", self.label)
+        } else {
+            format!("{} · {}%", self.label, self.value)
+        };
+        canvas.draw_text_faded(
+            &mut self.atlas,
+            &text,
+            sc(50),
+            sc(28),
+            (w - sc(66)).max(40),
+            13.5 * s,
+            self.theme.text_primary,
+        );
+        let bar_w = (w - sc(68)).max(40);
+        canvas.draw_elevated_pill(
+            Rect::new(sc(50), sc(38), bar_w, sc(8)),
+            sc(4),
+            self.theme.surface_2,
+            None,
+            None,
+        );
+        let fill_w = (bar_w * i32::from(self.value)) / 100;
+        if fill_w > 0 && !self.muted {
+            canvas.draw_elevated_pill(
+                Rect::new(sc(50), sc(38), fill_w, sc(8)),
+                sc(4),
+                self.theme.accent_start,
+                None,
+                None,
+            );
+        }
+        slot.mark_damage(Rect::new(0, 0, w, h));
+        true
     }
 }
 
@@ -131,5 +280,10 @@ mod tests {
         osd.tick(t0 + Duration::from_secs(2));
         assert!(osd.current().is_none());
         assert_eq!(osd.shm.byte_len(), 0);
+
+        assert_eq!(
+            OsdController::session_action_command(SessionAction::Logout),
+            ("loginctl", &["terminate-session", "self"][..])
+        );
     }
 }

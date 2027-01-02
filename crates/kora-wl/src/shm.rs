@@ -16,6 +16,8 @@ use kora_draw::Rect;
 pub struct ShmBufferSlot {
     width: u32,
     height: u32,
+    alloc_id: u64,
+    next_alloc_id: u64,
     #[cfg(target_os = "linux")]
     memfd_buf: Option<kora_sys::WritableShmMmap>,
     fallback_pixels: Vec<u8>,
@@ -35,12 +37,19 @@ impl ShmBufferSlot {
         Self {
             width: 0,
             height: 0,
+            alloc_id: 0,
+            next_alloc_id: 1,
             #[cfg(target_os = "linux")]
             memfd_buf: None,
             fallback_pixels: Vec::new(),
             dirty_rects: Vec::new(),
             mapped: false,
         }
+    }
+
+    #[must_use]
+    pub const fn alloc_id(&self) -> u64 {
+        self.alloc_id
     }
 
     /// Ensure the slot is allocated for `(width, height)` (`ARGB8888`, 4 bytes/pixel).
@@ -54,6 +63,8 @@ impl ShmBufferSlot {
         }
         self.width = w;
         self.height = h;
+        self.alloc_id = self.next_alloc_id;
+        self.next_alloc_id = self.next_alloc_id.wrapping_add(1).max(1);
         #[cfg(target_os = "linux")]
         {
             let name = CString::new("kora-wl-shm").expect("valid cstr");
@@ -80,6 +91,7 @@ impl ShmBufferSlot {
         self.mapped = false;
         self.width = 0;
         self.height = 0;
+        self.alloc_id = 0;
         #[cfg(target_os = "linux")]
         {
             self.memfd_buf = None;

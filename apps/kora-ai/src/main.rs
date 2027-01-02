@@ -66,14 +66,21 @@ fn main() -> Result<()> {
             Ok(())
         }
         Commands::Ask { prompt, incognito } => {
-            let att = AttachmentPreview::prepare("cli", &prompt, !cfg.is_local_endpoint());
+            let att = AttachmentPreview::prepare("cli", &prompt, cfg.should_redact_ips());
             if att.redacted.count > 0 {
                 eprintln!("[KoraAI] Auto-redacted {} sensitive items before sending.", att.redacted.count);
             }
+            let api_key = kora_ai::resolve_api_key(&paths, &cfg);
             let cancel = AtomicBool::new(false);
-            let reply = stream_completion(&cfg, None, &att.redacted.redacted_text, &cancel, |d| {
-                print!("{d}");
-            })?;
+            let reply = stream_completion(
+                &cfg,
+                api_key.as_deref().map(String::as_str),
+                &att.redacted.redacted_text,
+                &cancel,
+                |d| {
+                    print!("{d}");
+                },
+            )?;
             println!();
             for b in parse_markdown_blocks(&reply) {
                 if let MarkdownBlock::CodeBlock { lang, .. } = b {

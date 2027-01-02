@@ -176,16 +176,15 @@ fn read_backlight_percent() -> Option<u8> {
     let entries = std::fs::read_dir("/sys/class/backlight").ok()?;
     for entry in entries.flatten() {
         let p = entry.path();
-        let cur: u64 = std::fs::read_to_string(p.join("brightness"))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()?;
-        let max: u64 = std::fs::read_to_string(p.join("max_brightness"))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()?;
+        let Ok(cur_s) = std::fs::read_to_string(p.join("brightness")) else {
+            continue;
+        };
+        let Ok(max_s) = std::fs::read_to_string(p.join("max_brightness")) else {
+            continue;
+        };
+        let (Ok(cur), Ok(max)) = (cur_s.trim().parse::<u64>(), max_s.trim().parse::<u64>()) else {
+            continue;
+        };
         if let Some(pct) = cur.saturating_mul(100).checked_div(max) {
             return Some(pct.min(100) as u8);
         }

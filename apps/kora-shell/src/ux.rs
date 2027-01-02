@@ -65,41 +65,48 @@ pub fn extract_quick_hints(lines: &[String]) -> Vec<QuickHint> {
     let url_re = URL_RE.get_or_init(|| Regex::new(r"https?://[^\s'<>()]+").expect("valid regex"));
     let path_re = PATH_RE.get_or_init(|| Regex::new(r"(?:/[A-Za-z0-9._-]+){2,}").expect("valid regex"));
     let alphabet = ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'q', 'w', 'e', 'r', 't'];
-    let mut hints = Vec::new();
+    let mut raw_hints: Vec<(&'static str, String, usize, usize)> = Vec::new();
 
     for (row, line) in lines.iter().enumerate() {
         for m in url_re.find_iter(line) {
-            let idx = hints.len();
-            hints.push(QuickHint {
-                key: hint_label(idx, &alphabet),
-                kind: "url",
-                text: m.as_str().to_string(),
-                row,
-                col: m.start(),
-            });
+            let char_col = line[..m.start()].chars().count();
+            raw_hints.push(("url", m.as_str().to_string(), row, char_col));
         }
         for m in path_re.find_iter(line) {
-            if hints.iter().any(|h| h.row == row && h.text.contains(m.as_str())) {
+            if raw_hints
+                .iter()
+                .any(|(_, txt, r, _)| *r == row && txt.contains(m.as_str()))
+            {
                 continue;
             }
-            let idx = hints.len();
-            hints.push(QuickHint {
-                key: hint_label(idx, &alphabet),
-                kind: "path",
-                text: m.as_str().to_string(),
-                row,
-                col: m.start(),
-            });
+            let char_col = line[..m.start()].chars().count();
+            raw_hints.push(("path", m.as_str().to_string(), row, char_col));
         }
     }
-    hints
+    let total = raw_hints.len();
+    raw_hints
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (kind, text, row, col))| QuickHint {
+            key: hint_label(idx, total, &alphabet),
+            kind,
+            text,
+            row,
+            col,
+        })
+        .collect()
 }
 
-fn hint_label(idx: usize, alpha: &[char]) -> String {
-    if idx < alpha.len() {
+fn hint_label(idx: usize, total: usize, alpha: &[char]) -> String {
+    if total <= alpha.len() {
         alpha[idx].to_string()
     } else {
-        format!("{}{}", alpha[(idx / alpha.len()) % alpha.len()], alpha[idx % alpha.len()])
+        // Prefix-free 2-char labels whenever hint count exceeds single-key alphabet
+        format!(
+            "{}{}",
+            alpha[(idx / alpha.len()) % alpha.len()],
+            alpha[idx % alpha.len()]
+        )
     }
 }
 
@@ -178,7 +185,11 @@ pub fn validate_toml_reload(raw: &str) -> Result<toml::Table, String> {
         let span = err
             .span()
             .map(|r| {
-                let line = raw[..r.start.min(raw.len())].lines().count().max(1);
+                let line = raw[..r.start.min(raw.len())]
+                    .bytes()
+                    .filter(|&b| b == b'\n')
+                    .count()
+                    + 1;
                 format!("line {line}")
             })
             .unwrap_or_else(|| "unknown line".into());

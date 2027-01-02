@@ -52,6 +52,7 @@ fn main() -> Result<()> {
 
     match cli.command.unwrap_or(Commands::Doctor) {
         Commands::Daemon { smoke_secs } => {
+            let _polkit_conn = kora_polkit::agent::register_polkit_agent_dbus(paths.clone()).ok();
             let running = Arc::new(AtomicBool::new(true));
             let r = Arc::clone(&running);
             let _ = ctrlc::set_handler(move || r.store(false, Ordering::SeqCst));
@@ -62,7 +63,7 @@ fn main() -> Result<()> {
                         break;
                     }
                 }
-                std::thread::sleep(Duration::from_secs(1));
+                std::thread::sleep(Duration::from_millis(250));
             }
             Ok(())
         }

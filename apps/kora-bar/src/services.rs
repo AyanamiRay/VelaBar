@@ -37,23 +37,33 @@ pub fn query_pipewire_volume() -> Option<(u8, bool)> {
     Some(((num * 100.0).round().clamp(0.0, 150.0) as u8, muted))
 }
 
-/// Adjust PipeWire volume (`delta_pct`, e.g. `+5` or `-5`).
+/// Adjust PipeWire volume (`delta_pct`, e.g. `+5` or `-5`) asynchronously off the UI thread.
 pub fn adjust_pipewire_volume(delta_pct: i8) {
     let arg = if delta_pct >= 0 {
         format!("{}%+", delta_pct)
     } else {
         format!("{}%-", delta_pct.unsigned_abs())
     };
-    let _ = Command::new("wpctl")
+    if let Ok(mut child) = Command::new("wpctl")
         .args(["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", &arg])
-        .status();
+        .spawn()
+    {
+        let _ = std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
-/// Toggle PipeWire default audio sink mute.
+/// Toggle PipeWire default audio sink mute asynchronously off the UI thread.
 pub fn toggle_pipewire_mute() {
-    let _ = Command::new("wpctl")
+    if let Ok(mut child) = Command::new("wpctl")
         .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
-        .status();
+        .spawn()
+    {
+        let _ = std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
 }
 
 /// Query the active MPRIS2 media player's currently playing track title using a reused
@@ -121,17 +131,23 @@ pub fn query_power_profile() -> Option<String> {
     None
 }
 
-/// Set active power profile (`power-saver`, `balanced`, `performance`).
+/// Set active power profile (`power-saver`, `balanced`, `performance`) across UPower or hadess.
 pub fn set_power_profile(profile: &str) -> Result<()> {
     let conn = Connection::system()?;
-    let p = Proxy::new(
-        &conn,
-        "org.freedesktop.UPower.PowerProfiles",
-        "/org/freedesktop/UPower/PowerProfiles",
-        "org.freedesktop.UPower.PowerProfiles",
-    )?;
-    p.set_property("ActiveProfile", profile)?;
-    Ok(())
+    for (bus_name, path) in [
+        (
+            "org.freedesktop.UPower.PowerProfiles",
+            "/org/freedesktop/UPower/PowerProfiles",
+        ),
+        ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles"),
+    ] {
+        if let Ok(p) = Proxy::new(&conn, bus_name, path, bus_name) {
+            if p.set_property("ActiveProfile", profile).is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    anyhow::bail!("no PowerProfiles D-Bus service accepted ActiveProfile='{profile}'")
 }
 
 /// Query active Fcitx5 input method name (`pinyin`, `rime`, `keyboard-us`, etc.).

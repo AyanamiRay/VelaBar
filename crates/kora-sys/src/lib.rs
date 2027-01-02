@@ -161,6 +161,8 @@ pub fn create_sealed_memfd(name: &std::ffi::CStr, bytes: &[u8]) -> io::Result<Fi
 }
 
 /// Execute a shell command inside an isolated PGID and reap the entire group on `timeout`.
+/// Concurrently drains bounded stdout (`<= 8 KiB`) on a helper thread so verbose scripts
+/// can never fill the OS pipe buffer and deadlock before exit.
 #[must_use]
 pub fn run_sandboxed_shell(cmd: &str, timeout: Duration, max_chars: usize) -> Option<String> {
     let mut command = Command::new("sh");
@@ -176,15 +178,19 @@ pub fn run_sandboxed_shell(cmd: &str, timeout: Duration, max_chars: usize) -> Op
     }
     let mut child = command.spawn().ok()?;
     let stdout = child.stdout.take()?;
+    let reader_handle = std::thread::spawn(move || {
+        let mut buf = Vec::with_capacity(256);
+        let _ = stdout.take(8192).read_to_end(&mut buf);
+        buf
+    });
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait().ok()? {
             Some(status) => {
+                let buf = reader_handle.join().ok()?;
                 if !status.success() {
                     return None;
                 }
-                let mut buf = Vec::with_capacity(256);
-                let _ = stdout.take(4096).read_to_end(&mut buf);
                 let text = String::from_utf8_lossy(&buf);
                 let first = text.lines().find(|l| !l.trim().is_empty())?.trim();
                 return Some(first.chars().take(max_chars).collect());
@@ -196,6 +202,7 @@ pub fn run_sandboxed_shell(cmd: &str, timeout: Duration, max_chars: usize) -> Op
                 }
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = reader_handle.join();
                 return None;
             }
             None => std::thread::sleep(Duration::from_millis(20)),

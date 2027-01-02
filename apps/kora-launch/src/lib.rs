@@ -135,7 +135,12 @@ fn parse_desktop_file(path: &Path) -> Option<DesktopApp> {
 
 fn strip_desktop_field_codes(raw: &str) -> String {
     raw.split_whitespace()
-        .filter(|tok| !tok.starts_with('%'))
+        .filter(|tok| {
+            !matches!(
+                *tok,
+                "%f" | "%F" | "%u" | "%U" | "%d" | "%D" | "%n" | "%N" | "%i" | "%c" | "%k" | "%v" | "%m"
+            )
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -225,54 +230,74 @@ enum Tok {
 
 fn tokenize_calc(input: &str) -> Result<Vec<Tok>> {
     let mut out = Vec::new();
-    let bytes = input.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let ch = bytes[i] as char;
-        if ch.is_ascii_whitespace() {
-            i += 1;
+    let mut chars = input.char_indices().peekable();
+    while let Some((i, ch)) = chars.next() {
+        if ch.is_whitespace() {
             continue;
         }
         match ch {
-            '+' => { out.push(Tok::Plus); i += 1; }
-            '-' => { out.push(Tok::Minus); i += 1; }
-            '*' => { out.push(Tok::Star); i += 1; }
-            '/' => { out.push(Tok::Slash); i += 1; }
-            '^' => { out.push(Tok::Caret); i += 1; }
-            '(' => { out.push(Tok::LParen); i += 1; }
-            ')' => { out.push(Tok::RParen); i += 1; }
+            '+' => out.push(Tok::Plus),
+            '-' => out.push(Tok::Minus),
+            '*' => out.push(Tok::Star),
+            '/' => out.push(Tok::Slash),
+            '^' => out.push(Tok::Caret),
+            '(' => out.push(Tok::LParen),
+            ')' => out.push(Tok::RParen),
             '0'..='9' | '.' => {
-                let start = i;
-                if input[i..].starts_with("0x") || input[i..].starts_with("0X") {
-                    i += 2;
-                    while i < bytes.len() && (bytes[i] as char).is_ascii_hexdigit() {
-                        i += 1;
+                let rest = &input[i..];
+                if rest.starts_with("0x") || rest.starts_with("0X") {
+                    let _ = chars.next(); // consume 'x'
+                    let mut end = i + 2;
+                    while let Some(&(ni, nc)) = chars.peek() {
+                        if nc.is_ascii_hexdigit() {
+                            end = ni + nc.len_utf8();
+                            chars.next();
+                        } else {
+                            break;
+                        }
                     }
-                    let v = i64::from_str_radix(&input[start + 2..i], 16)
+                    let v = u64::from_str_radix(&input[i + 2..end], 16)
                         .context("invalid hex literal")?;
                     out.push(Tok::Num(v as f64));
-                } else if input[i..].starts_with("0b") || input[i..].starts_with("0B") {
-                    i += 2;
-                    while i < bytes.len() && matches!(bytes[i] as char, '0' | '1') {
-                        i += 1;
+                } else if rest.starts_with("0b") || rest.starts_with("0B") {
+                    let _ = chars.next(); // consume 'b'
+                    let mut end = i + 2;
+                    while let Some(&(ni, nc)) = chars.peek() {
+                        if matches!(nc, '0' | '1') {
+                            end = ni + nc.len_utf8();
+                            chars.next();
+                        } else {
+                            break;
+                        }
                     }
-                    let v = i64::from_str_radix(&input[start + 2..i], 2)
+                    let v = u64::from_str_radix(&input[i + 2..end], 2)
                         .context("invalid binary literal")?;
                     out.push(Tok::Num(v as f64));
                 } else {
-                    while i < bytes.len() && ((bytes[i] as char).is_ascii_digit() || bytes[i] == b'.') {
-                        i += 1;
+                    let mut end = i + ch.len_utf8();
+                    while let Some(&(ni, nc)) = chars.peek() {
+                        if nc.is_ascii_digit() || nc == '.' {
+                            end = ni + nc.len_utf8();
+                            chars.next();
+                        } else {
+                            break;
+                        }
                     }
-                    let v: f64 = input[start..i].parse().context("invalid number")?;
+                    let v: f64 = input[i..end].parse().context("invalid number")?;
                     out.push(Tok::Num(v));
                 }
             }
             'a'..='z' | 'A'..='Z' => {
-                let start = i;
-                while i < bytes.len() && (bytes[i] as char).is_ascii_alphabetic() {
-                    i += 1;
+                let mut end = i + ch.len_utf8();
+                while let Some(&(ni, nc)) = chars.peek() {
+                    if nc.is_ascii_alphabetic() {
+                        end = ni + nc.len_utf8();
+                        chars.next();
+                    } else {
+                        break;
+                    }
                 }
-                let ident = input[start..i].to_ascii_lowercase();
+                let ident = input[i..end].to_ascii_lowercase();
                 match ident.as_str() {
                     "sqrt" => out.push(Tok::Sqrt),
                     "pi" => out.push(Tok::Num(std::f64::consts::PI)),
@@ -327,6 +352,7 @@ fn parse_pow(toks: &[Tok], pos: &mut usize) -> Result<f64> {
 
 fn parse_unary(toks: &[Tok], pos: &mut usize) -> Result<f64> {
     match toks.get(*pos) {
+        Some(Tok::Plus) => { *pos += 1; parse_unary(toks, pos) }
         Some(Tok::Minus) => { *pos += 1; Ok(-parse_unary(toks, pos)?) }
         Some(Tok::Sqrt) => { *pos += 1; Ok(parse_unary(toks, pos)?.sqrt()) }
         Some(Tok::LParen) => {
@@ -343,29 +369,66 @@ fn parse_unary(toks: &[Tok], pos: &mut usize) -> Result<f64> {
     }
 }
 
-/// Spawn a desktop command inside `systemd-run --user --scope --slice=app.slice`.
+/// Tokenize a `.desktop` `Exec` command respecting single & double quotes.
+#[must_use]
+pub fn split_exec_tokens(exec_line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in exec_line.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => cur.push(ch),
+            None if matches!(ch, '"' | '\'') => quote = Some(ch),
+            None if ch.is_whitespace() => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            None => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Spawn a desktop command inside `systemd-run --user --scope --slice=app.slice` (when active)
+/// and reap the immediate child on a background thread so zero zombies accumulate.
 pub fn launch_detached(exec_line: &str) -> Result<()> {
-    let parts: Vec<&str> = exec_line.split_whitespace().collect();
-    let Some((prog, args)) = parts.split_first() else {
+    let tokens = split_exec_tokens(exec_line);
+    let Some((prog, args)) = tokens.split_first() else {
         bail!("empty Exec command");
     };
-    let ok = Command::new("systemd-run")
-        .args(["--user", "--scope", "--slice=app.slice", "--", prog])
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .is_ok();
-    if !ok {
-        Command::new(prog)
+    let systemd_alive = std::env::var_os("XDG_RUNTIME_DIR")
+        .is_some_and(|d| Path::new(&d).join("systemd/private").exists());
+
+    if systemd_alive {
+        if let Ok(mut child) = Command::new("systemd-run")
+            .args(["--user", "--scope", "--slice=app.slice", "--", prog])
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .with_context(|| format!("launching '{prog}'"))?;
+        {
+            let _ = std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            return Ok(());
+        }
     }
+    let mut child = Command::new(prog)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("launching '{prog}'"))?;
+    let _ = std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     Ok(())
 }
 

@@ -97,7 +97,9 @@ impl KoraDaemon {
                     payload_b64,
                 } => {
                     if mime.starts_with("image/") {
-                        self.clip.push_png(label, payload_b64.into_bytes());
+                        let png_bytes = decode_base64(&payload_b64)
+                            .unwrap_or_else(|| payload_b64.into_bytes());
+                        self.clip.push_png(label, png_bytes);
                     } else {
                         self.clip.push_text(&payload_b64, &[&mime], false);
                     }
@@ -195,6 +197,42 @@ pub fn restore_kde_defaults(home_dir: &Path, apply_system: bool) -> Result<Vec<S
     Ok(actions)
 }
 
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if clean.is_empty() || !clean.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.chunks_exact(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        let c = if chunk[2] == b'=' { 0 } else { val(chunk[2])? };
+        let d = if chunk[3] == b'=' { 0 } else { val(chunk[3])? };
+        let n = (u32::from(a) << 18) | (u32::from(b) << 12) | (u32::from(c) << 6) | u32::from(d);
+        out.push(((n >> 16) & 0xFF) as u8);
+        if chunk[2] != b'=' {
+            out.push(((n >> 8) & 0xFF) as u8);
+        }
+        if chunk[3] != b'=' {
+            out.push((n & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
 fn run_cmd(prog: &str, args: &[&str]) -> bool {
     Command::new(prog)
         .args(args)
@@ -251,5 +289,8 @@ mod tests {
         daemon.tick(now + Duration::from_secs(3));
         assert!(daemon.osd.current().is_none());
         assert_eq!(daemon.osd.shm.byte_len(), 0);
+
+        // Verify base64 PNG decoding into binary PNG magic header `\x89PNG`
+        assert_eq!(decode_base64("iVBORw==").as_deref(), Some(&b"\x89PNG"[..]));
     }
 }

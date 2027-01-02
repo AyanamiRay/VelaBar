@@ -3,11 +3,11 @@ name = "kora-kit"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Shared private foundation library (libkora_kit.so) bundling Kora core crates"
+description = "Shared private foundation library crate bundling Kora core crates"
 
 [lib]
 name = "kora_kit"
-crate-type = ["cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [dependencies]
 kora-draw.workspace = true

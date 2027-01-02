@@ -62,18 +62,19 @@ fn main() -> Result<()> {
             Ok(())
         }
         Commands::Daemon { smoke_secs } => {
-            let _inhibitor = acquire_logind_sleep_inhibitor().ok();
             let running = Arc::new(AtomicBool::new(true));
             let r = Arc::clone(&running);
             let _ = ctrlc::set_handler(move || r.store(false, Ordering::SeqCst));
+            kora_lock::logind::spawn_logind_sleep_watcher(paths.clone(), Arc::clone(&running));
             let started = Instant::now();
             while running.load(Ordering::SeqCst) {
                 if let Some(secs) = smoke_secs {
                     if started.elapsed() >= Duration::from_secs(secs) {
+                        running.store(false, Ordering::SeqCst);
                         break;
                     }
                 }
-                std::thread::sleep(Duration::from_secs(1));
+                std::thread::sleep(Duration::from_millis(250));
             }
             Ok(())
         }

@@ -24,7 +24,7 @@ use wayland_client::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region,
     wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
 };
-use wayland_client::{Connection, Dispatch, QueueHandle, WEnum};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::ext::session_lock::v1::client::{
     ext_session_lock_manager_v1, ext_session_lock_surface_v1, ext_session_lock_v1,
 };
@@ -227,6 +227,7 @@ struct LiveRuntimeState<A: WaylandSurfaceApp> {
     active_pool: Option<wl_shm_pool::WlShmPool>,
     active_buffer: Option<wl_buffer::WlBuffer>,
     active_dims: (u32, u32),
+    active_alloc_id: u64,
 
     // Tracked windows & workspaces
     plasma_windows: HashMap<String, (org_kde_plasma_window::OrgKdePlasmaWindow, WindowEntry)>,
@@ -283,6 +284,7 @@ impl<A: WaylandSurfaceApp + 'static> LiveRuntimeState<A> {
                         p.destroy();
                     }
                     self.active_dims = (0, 0);
+                    self.active_alloc_id = 0;
                     self.slot.release_on_hide();
                 }
                 SurfaceCommand::SetBlurRegions(rects) => {
@@ -405,8 +407,12 @@ impl<A: WaylandSurfaceApp + 'static> LiveRuntimeState<A> {
         return;
 
         let (bw, bh) = self.slot.dimensions();
-        // Reuse existing wl_shm_pool & wl_buffer when dimensions match (zero per-frame FD passing!)
-        if self.active_buffer.is_none() || self.active_dims != (bw, bh) {
+        let alloc_id = self.slot.alloc_id();
+        // Reuse existing wl_shm_pool & wl_buffer only when dimensions AND memfd alloc_id match!
+        if self.active_buffer.is_none()
+            || self.active_dims != (bw, bh)
+            || self.active_alloc_id != alloc_id
+        {
             if let Some(old_buf) = self.active_buffer.take() {
                 old_buf.destroy();
             }
@@ -427,6 +433,21 @@ impl<A: WaylandSurfaceApp + 'static> LiveRuntimeState<A> {
             self.active_pool = Some(pool);
             self.active_buffer = Some(buffer);
             self.active_dims = (bw, bh);
+            self.active_alloc_id = alloc_id;
+        }
+
+        let damage = self.slot.take_damage();
+        if !self.lock_surfaces.is_empty() {
+            // In ext_session_lock_v1 mode, commit the lock buffer onto EVERY active output lock surface!
+            if let Some(buffer) = &self.active_buffer {
+                for (lsurf, _) in &self.lock_surfaces {
+                    lsurf.attach(Some(buffer), 0, 0);
+                    lsurf.damage(0, 0, i32::MAX, i32::MAX);
+                    lsurf.commit();
+                }
+            }
+            self.frame_pending = false;
+            return;
         }
 
         if let Some(vp) = &self.viewport {
@@ -435,12 +456,20 @@ impl<A: WaylandSurfaceApp + 'static> LiveRuntimeState<A> {
         if let Some(buffer) = &self.active_buffer {
             surf.attach(Some(buffer), 0, 0);
         }
-        let damage = self.slot.take_damage();
+        let supports_damage_buf = surf.version() >= 4;
         if damage.is_empty() {
-            surf.damage_buffer(0, 0, bw as i32, bh as i32);
+            if supports_damage_buf {
+                surf.damage_buffer(0, 0, bw as i32, bh as i32);
+            } else {
+                surf.damage(0, 0, i32::MAX, i32::MAX);
+            }
         } else {
             for r in damage {
-                surf.damage_buffer(r.x, r.y, r.w, r.h);
+                if supports_damage_buf {
+                    surf.damage_buffer(r.x, r.y, r.w, r.h);
+                } else {
+                    surf.damage(r.x, r.y, r.w, r.h);
+                }
             }
         }
         let _cb = surf.frame(qh, ());
@@ -515,6 +544,7 @@ pub fn run_wayland_app<A: WaylandSurfaceApp + 'static>(
         active_pool: None,
         active_buffer: None,
         active_dims: (0, 0),
+        active_alloc_id: 0,
         plasma_windows: HashMap::new(),
         wlr_windows: HashMap::new(),
         plasma_desktops: HashMap::new(),
@@ -640,10 +670,10 @@ pub fn run_wayland_app<A: WaylandSurfaceApp + 'static>(
             let mut cmds = Vec::new();
             st.app.on_tick(Instant::now(), &mut cmds);
             st.pending_cmds.extend(cmds);
-            match st.app.tick_interval() {
-                Some(next) => TimeoutAction::ToDuration(next),
-                None => TimeoutAction::Drop,
-            }
+            // Never permanently drop a periodic app's timer on temporary sleep (e.g. DPMS lock);
+            // fall back to a low-power 2s heartbeat so IPC unlock messages still wake the app!
+            let next = st.app.tick_interval().unwrap_or(Duration::from_secs(2));
+            TimeoutAction::ToDuration(next)
         });
     }
 
@@ -694,6 +724,14 @@ impl<A: WaylandSurfaceApp + 'static> Dispatch<wl_registry::WlRegistry, ()> for L
                 }
                 "wl_output" => {
                     let out = reg.bind(name, version.min(4), qh, name);
+                    // Dynamic hotplug lock surface creation if session is currently locked!
+                    if let (Some(comp), Some(lock)) = (&state.compositor, &state.session_lock) {
+                        let s = comp.create_surface(qh, ());
+                        let ls = lock.get_lock_surface(&s, &out, qh, ());
+                        s.commit();
+                        state.lock_surfaces.push((s, ls));
+                        state.dirty = true;
+                    }
                     state.outputs.insert(name, out);
                     let mut cmds = Vec::new();
                     state.app.on_event(SurfaceEvent::OutputAdded { id: name }, &mut cmds);

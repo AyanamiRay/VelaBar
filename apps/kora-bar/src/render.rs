@@ -210,6 +210,14 @@ pub fn render_bar_if_dirty(
     }
 
     // Audio icon + %
+    let vol_str = if model.muted {
+        "M".to_string()
+    } else {
+        format!("{}%", model.volume_pct)
+    };
+    let vw = atlas.measure_text(&vol_str, 12.0).max(24);
+    rx -= vw + 4;
+    canvas.draw_text_faded(atlas, &vol_str, rx, baseline, vw + 2, 12.0, tokens.text_primary);
     rx -= 20;
     let vol_glyph = if model.muted {
         UiGlyph::Muted
@@ -218,6 +226,19 @@ pub fn render_bar_if_dirty(
     };
     canvas.draw_ui_glyph(vol_glyph, Rect::new(rx, 9, 18, 18), tokens.text_primary);
     rx -= 6;
+
+    // Custom widgets.toml pills
+    if !layout.compact_mode {
+        for wtxt in model.widget_texts.iter().take(2) {
+            if wtxt.is_empty() || rx <= layout.right_island.x + 120 {
+                break;
+            }
+            let ww = atlas.measure_text(wtxt, 12.0).clamp(24, 96);
+            rx -= ww + 8;
+            canvas.draw_text_faded(atlas, wtxt, rx, baseline, ww + 4, 12.0, tokens.accent_start);
+            rx -= 4;
+        }
+    }
 
     // SysMon compact label (hidden in compact portrait mode)
     if !layout.compact_mode && rx > layout.right_island.x + 90 {
