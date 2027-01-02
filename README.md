@@ -33,7 +33,7 @@
 | `klk-sys` | Crash-isolated `/sbin/unix_chkpwd` password verification wrapper for `KoraLock` (`#![forbid(unsafe_code)]`, zero `libpam`) |
 | `kora-redact` | Zero-backtracking `regex-lite` secret & production IPv4 redaction engine shared by `KoraShell`, `KoraAI`, and `KoraClip` |
 | `kora-vault` | Argon2id + XChaCha20-Poly1305 encrypted credential vault (`vault.enc`, `0600`, `mlock` + `Zeroize`, auto-lock) |
-| `kora-theme` | XDG paths, static EN/ZH i18n, 6 flagship themes, KDE KPackage OKLCH wallpaper extractor, non-destructive GTK4/Qt accent bridge, Pinyin, and Lunar calendar |
+| `kora-theme` | XDG paths, static EN/ZH i18n, 14 WCAG-AA flagship themes (10 dark + 4 light), KDE KPackage OKLCH wallpaper extractor, non-destructive GTK4/Qt accent bridge, Pinyin, and Lunar calendar |
 | `kora-ipc` | Versioned (`<= 64 KiB`) Unix domain socket pub/sub hub & client with `SO_PEERCRED` UID + `/proc/<pid>/exe` verification and reconnect state snapshots |
 | `kora-input` | Unified Wayland `zwp_text_input_v3` IME preedit, password masking (`•`), undo, and keyboard navigation engine |
 | `kora-draw` | Versioned TTC `face_index` SC font cache, `256 KiB` `swash` `GlyphAtlas` + Gamma-1.8 LUT + tabular digits, atomic `icons.atlas`, supersampled `16×16` concentric corners, `14px` text fade, Cell Pitch Snapping, and built-in `1.75px` vector UI glyphs |

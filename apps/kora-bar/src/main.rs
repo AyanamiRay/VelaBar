@@ -139,20 +139,51 @@ fn main() -> Result<()> {
             Ok(())
         }
         Commands::Theme { mode } => {
-            cfg.theme = match mode.to_ascii_lowercase().as_str() {
-                "light" => ThemeMode::Light,
-                "auto" => ThemeMode::Auto,
-                _ => ThemeMode::Dark,
+            if mode.eq_ignore_ascii_case("list") {
+                println!("Available built-in Kora themes ({}):", kora_theme::palette::BUILTIN_THEMES.len());
+                for name in kora_theme::palette::BUILTIN_THEMES {
+                    let t = KoraTheme::by_name(name);
+                    let kind = if t.is_light() { "light" } else { "dark " };
+                    println!("  - {:<18} [{}]", name, kind);
+                }
+                return Ok(());
+            }
+            let resolved = match mode.to_ascii_lowercase().as_str() {
+                "light" => {
+                    cfg.theme = ThemeMode::Light;
+                    cfg.theme_name = "kora-light".into();
+                    KoraTheme::kora_light()
+                }
+                "auto" => {
+                    cfg.theme = ThemeMode::Auto;
+                    cfg.theme_name = "auto".into();
+                    KoraTheme::kora_dark()
+                }
+                "dark" => {
+                    cfg.theme = ThemeMode::Dark;
+                    cfg.theme_name = "kora-dark".into();
+                    KoraTheme::kora_dark()
+                }
+                named => {
+                    let t = KoraTheme::resolve(named, &paths.themes_dir(), false, 92, false);
+                    cfg.theme = if t.is_light() {
+                        ThemeMode::Light
+                    } else {
+                        ThemeMode::Dark
+                    };
+                    cfg.theme_name = t.name.clone();
+                    t
+                }
             };
             cfg.save(&bar_cfg_path)?;
-            let tokens = KoraTheme::for_mode(cfg.theme);
+            let _ = kora_theme::bridge::apply_third_party_bridge(&paths.home_dir, &resolved);
             let _ = KoraBusClient::default_for("kora-bar").send(BusMessage::AppearanceSync {
                 theme: cfg.theme,
                 lang: cfg.lang,
-                accent_start: tokens.accent_start,
-                accent_end: tokens.accent_end,
+                accent_start: resolved.accent_start,
+                accent_end: resolved.accent_end,
             });
-            println!("Theme set to {:?}", cfg.theme);
+            println!("Theme set to '{}' ({:?})", resolved.name, cfg.theme);
             Ok(())
         }
         Commands::Lang { code } => {

@@ -28,10 +28,12 @@ pub struct KoraBarWaylandApp {
     sampler: TelemetrySampler,
     fallback_hub: Option<KoraBusHub>,
     _sni_watcher: Option<zbus::blocking::Connection>,
+    session_dbus: Option<zbus::blocking::Connection>,
     bus_client: KoraBusClient,
     windows: Vec<WindowEntry>,
     workspaces: Vec<WorkspaceEntry>,
     mpris_title: Option<String>,
+    mpris_tick_div: u8,
     shell_progress: Option<ShellTaskIndicator>,
     caffeine_active: bool,
     screencast_active: bool,
@@ -49,9 +51,16 @@ impl KoraBarWaylandApp {
         let fonts = MappedFontSet::load_or_discover(&paths.font_cache_file(), &cfg.font_family);
         let fallback_hub = KoraBusHub::bind(paths.bus_socket()).ok();
         let sni_watcher = crate::services::try_claim_sni_watcher();
+        let session_dbus = zbus::blocking::Connection::session().ok();
         let (volume_pct, muted) = crate::services::query_pipewire_volume().unwrap_or((65, false));
         let bus_client = KoraBusClient::new(paths.bus_socket(), "kora-bar");
-        let theme = KoraTheme::for_mode(cfg.theme);
+        let theme = KoraTheme::resolve(
+            &cfg.theme_name,
+            &paths.themes_dir(),
+            cfg.theme == kora_theme::palette::ThemeMode::Light,
+            92,
+            false,
+        );
 
         Self {
             last_height: cfg.height_px as i32,
@@ -62,10 +71,12 @@ impl KoraBarWaylandApp {
             sampler: TelemetrySampler::new(),
             fallback_hub,
             _sni_watcher: sni_watcher,
+            session_dbus,
             bus_client,
             windows: Vec::new(),
             workspaces: Vec::new(),
             mpris_title: None,
+            mpris_tick_div: 0,
             shell_progress: None,
             caffeine_active: false,
             screencast_active: false,
@@ -277,7 +288,31 @@ impl WaylandSurfaceApp for KoraBarWaylandApp {
             }
         }
         if !self.dpms_asleep {
-            self.mpris_title = crate::services::query_mpris_playing_title();
+            // Reused D-Bus session connection polled at most every 3s (zero per-tick FD churn!)
+            self.mpris_tick_div = self.mpris_tick_div.wrapping_add(1);
+            if self.mpris_tick_div.is_multiple_of(3) {
+                if let Some(conn) = &self.session_dbus {
+                    self.mpris_title = crate::services::query_mpris_playing_title_on(conn);
+                }
+            }
+            // Emit exact KWin multi-island blur regions whenever layout presence changes
+            let model = self.build_model(self.last_width, self.last_height);
+            let layout = BarLayout::compute(&self.cfg, self.last_width, &model);
+            let blur_key = (self.last_width, layout.center_island.is_some());
+            if self.last_blur_layout != Some(blur_key) {
+                self.last_blur_layout = Some(blur_key);
+                let rects = match self.cfg.style {
+                    BarStyle::Islands => {
+                        let mut v = vec![layout.left_island, layout.right_island];
+                        if let Some(c) = layout.center_island {
+                            v.push(c);
+                        }
+                        v
+                    }
+                    _ => vec![layout.container],
+                };
+                cmds.push(SurfaceCommand::SetBlurRegions(rects));
+            }
             cmds.push(SurfaceCommand::Redraw);
         }
     }

@@ -56,12 +56,12 @@ pub fn toggle_pipewire_mute() {
         .status();
 }
 
-/// Query the active MPRIS2 media player's currently playing track title (`Artist - Title`).
+/// Query the active MPRIS2 media player's currently playing track title using a reused
+/// D-Bus session connection (zero per-tick socket creation/FD churn!).
 #[must_use]
-pub fn query_mpris_playing_title() -> Option<String> {
-    let conn = Connection::session().ok()?;
+pub fn query_mpris_playing_title_on(conn: &Connection) -> Option<String> {
     let dbus = Proxy::new(
-        &conn,
+        conn,
         "org.freedesktop.DBus",
         "/org/freedesktop/DBus",
         "org.freedesktop.DBus",
@@ -73,7 +73,7 @@ pub fn query_mpris_playing_title() -> Option<String> {
         .filter(|n| n.starts_with("org.mpris.MediaPlayer2."))
     {
         let Ok(player) = Proxy::new(
-            &conn,
+            conn,
             name.as_str(),
             "/org/mpris/MediaPlayer2",
             "org.mpris.MediaPlayer2.Player",
@@ -95,6 +95,13 @@ pub fn query_mpris_playing_title() -> Option<String> {
         }
     }
     None
+}
+
+/// Convenience wrapper for one-shot CLI queries.
+#[must_use]
+pub fn query_mpris_playing_title() -> Option<String> {
+    let conn = Connection::session().ok()?;
+    query_mpris_playing_title_on(&conn)
 }
 
 /// Query active system power profile (`power-saver`, `balanced`, `performance`).

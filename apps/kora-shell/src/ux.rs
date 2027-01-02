@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
@@ -59,8 +60,10 @@ pub struct QuickHint {
 /// short home-row keyboard labels (`a`, `s`, `d`, `f`, ...).
 #[must_use]
 pub fn extract_quick_hints(lines: &[String]) -> Vec<QuickHint> {
-    let url_re = Regex::new(r"https?://[^\s'<>()]+").expect("valid regex");
-    let path_re = Regex::new(r"(?:/[A-Za-z0-9._-]+){2,}").expect("valid regex");
+    static URL_RE: OnceLock<Regex> = OnceLock::new();
+    static PATH_RE: OnceLock<Regex> = OnceLock::new();
+    let url_re = URL_RE.get_or_init(|| Regex::new(r"https?://[^\s'<>()]+").expect("valid regex"));
+    let path_re = PATH_RE.get_or_init(|| Regex::new(r"(?:/[A-Za-z0-9._-]+){2,}").expect("valid regex"));
     let alphabet = ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'q', 'w', 'e', 'r', 't'];
     let mut hints = Vec::new();
 

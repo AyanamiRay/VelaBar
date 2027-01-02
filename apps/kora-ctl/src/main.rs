@@ -47,6 +47,11 @@ enum Commands {
         #[arg(long)]
         fix: bool,
     },
+    /// Switch or list the 14 built-in Kora themes across the entire desktop + GTK4/Qt bridge.
+    Theme {
+        #[arg(default_value = "list")]
+        name: String,
+    },
     /// Display unified `~/.config/kora/` configuration paths.
     Settings,
 }
@@ -97,7 +102,7 @@ fn main() -> Result<()> {
                         break;
                     }
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(200));
             }
             Ok(())
         }
@@ -172,6 +177,37 @@ fn main() -> Result<()> {
                 }
                 Err(e) => println!("  wayland:       UNAVAILABLE ({e})"),
             }
+            Ok(())
+        }
+        Commands::Theme { name } => {
+            if name.eq_ignore_ascii_case("list") {
+                println!(
+                    "Built-in Kora themes ({}):",
+                    kora_theme::palette::BUILTIN_THEMES.len()
+                );
+                for n in kora_theme::palette::BUILTIN_THEMES {
+                    let t = kora_theme::palette::KoraTheme::by_name(n);
+                    let kind = if t.is_light() { "light" } else { "dark " };
+                    println!("  - {:<18} [{}]", n, kind);
+                }
+                return Ok(());
+            }
+            let t = kora_theme::palette::KoraTheme::resolve(&name, &paths.themes_dir(), false, 92, false);
+            let mode = if t.is_light() {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            };
+            let _ = kora_theme::bridge::apply_third_party_bridge(&paths.home_dir, &t);
+            let _ = KoraBusClient::new(paths.bus_socket(), "kora-ctl").send(
+                BusMessage::AppearanceSync {
+                    theme: mode,
+                    lang: kora_theme::i18n::Lang::En,
+                    accent_start: t.accent_start,
+                    accent_end: t.accent_end,
+                },
+            );
+            println!("Applied theme '{}' across Kora IPC & GTK4/Qt bridge.", t.name);
             Ok(())
         }
         Commands::Settings => {

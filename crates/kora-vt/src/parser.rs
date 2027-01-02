@@ -174,6 +174,13 @@ impl TerminalState {
         std::mem::take(&mut self.events)
     }
 
+    fn push_event(&mut self, ev: VtEvent) {
+        if self.events.len() >= 256 {
+            self.events.remove(0);
+        }
+        self.events.push(ev);
+    }
+
     /// Resize active viewport and synchronously reflow hot scrollback rows.
     pub fn resize(&mut self, new_cols: usize, new_rows: usize) {
         let cols = new_cols.max(2);
@@ -254,7 +261,7 @@ impl TerminalState {
                         self.state = ParseState::Escape;
                         self.buf.clear();
                     }
-                    0x07 => self.events.push(VtEvent::Bell),
+                    0x07 => self.push_event(VtEvent::Bell),
                     0x08 => self.cursor_x = self.cursor_x.saturating_sub(1),
                     0x09 => {
                         let next_tab = ((self.cursor_x / 8) + 1) * 8;
@@ -567,7 +574,7 @@ impl TerminalState {
         match code {
             "0" | "2" => {
                 self.title = rest.to_string();
-                self.events.push(VtEvent::TitleChanged(self.title.clone()));
+                self.push_event(VtEvent::TitleChanged(self.title.clone()));
             }
             "7" => {
                 let path = rest
@@ -575,7 +582,7 @@ impl TerminalState {
                     .and_then(|s| s.find('/').map(|idx| &s[idx..]))
                     .unwrap_or(rest);
                 self.cwd = path.to_string();
-                self.events.push(VtEvent::CwdChanged(self.cwd.clone()));
+                self.push_event(VtEvent::CwdChanged(self.cwd.clone()));
             }
             "9" => {
                 // OSC 9;4;<state>;<percent>
@@ -595,7 +602,7 @@ impl TerminalState {
                 // Strict write-only OSC 52: NEVER answer `?` clipboard read queries!
                 if let Some((_sel, data)) = rest.split_once(';') {
                     if data.trim() == "?" {
-                        self.events.push(VtEvent::SpoofingBlocked(
+                        self.push_event(VtEvent::SpoofingBlocked(
                             "OSC 52 clipboard read query blocked".into(),
                         ));
                     } else if !data.is_empty() && data.len() <= 64 * 1024 {
@@ -649,7 +656,7 @@ impl TerminalState {
                         self.blocks.remove(0);
                     }
                     self.blocks.push(block.clone());
-                    self.events.push(VtEvent::CommandFinished(block));
+                    self.push_event(VtEvent::CommandFinished(block));
                 }
             }
             _ => {}
@@ -666,7 +673,7 @@ impl TerminalState {
                 ),
                 None => (String::from_utf8_lossy(body).into_owned(), 0),
             };
-            self.events.push(VtEvent::KittyGraphics(KittyGraphicsEvent {
+            self.push_event(VtEvent::KittyGraphics(KittyGraphicsEvent {
                 params,
                 payload_len,
             }));

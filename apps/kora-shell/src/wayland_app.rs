@@ -134,33 +134,24 @@ impl WaylandSurfaceApp for KoraShellWaylandApp {
     }
 
     fn tick_interval(&self) -> Option<Duration> {
-        Some(Duration::from_millis(16))
+        // Active 16ms during PTY output; relax to 250ms when idle to avoid 60 Hz busy wakeups
+        if self.session.dirty.load(Ordering::Relaxed) {
+            Some(Duration::from_millis(16))
+        } else {
+            Some(Duration::from_millis(250))
+        }
     }
 
-    fn render(&mut self, slot: &mut ShmBufferSlot, width: u32, height: u32, _scale_120: u32) -> bool {
+    fn render(&mut self, slot: &mut ShmBufferSlot, _width: u32, _height: u32, _scale_120: u32) -> bool {
         let Ok(vt) = self.session.vt.lock() else {
             return false;
         };
         if vt.is_synchronized_output() {
             return false;
         }
+        // Render directly into the zero-copy Wayland ShmBufferSlot (zero CornerMaskTable rebuild, zero double copy!)
         self.renderer
-            .render_terminal(&vt, &mut self.atlas, &self.theme, self.cursor.is_visible());
-        slot.ensure_size(width, height);
-        let (rw, rh) = self.renderer.slot.dimensions();
-        let copy_w = width.min(rw) as usize;
-        let copy_h = height.min(rh) as usize;
-        let src = self.renderer.slot.pixels();
-        let corners = kora_draw::canvas::CornerMaskTable::new();
-        let canvas = slot.canvas(&corners);
-        for y in 0..copy_h {
-            let s_off = y * (rw as usize) * 4;
-            let d_off = y * (width as usize) * 4;
-            let n = copy_w * 4;
-            if s_off + n <= src.len() && d_off + n <= canvas.pixels.len() {
-                canvas.pixels[d_off..d_off + n].copy_from_slice(&src[s_off..s_off + n]);
-            }
-        }
+            .render_into_slot(slot, &vt, &mut self.atlas, &self.theme, self.cursor.is_visible());
         true
     }
 }

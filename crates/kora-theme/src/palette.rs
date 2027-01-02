@@ -1,5 +1,6 @@
-//! Kora Presence Design Language: 6 flagship themes, Portal `auto` dark/light mode,
-//! three-tier surface elevation, `oled_care` highlight softening, and premultiplied `ARGB8888`.
+//! Kora Presence Design Language: 14 flagship themes (10 dark + 4 light), Portal `auto`
+//! dark/light mode, three-tier surface elevation, `oled_care` highlight softening,
+//! WCAG AA contrast verification, and premultiplied `ARGB8888`.
 
 use std::path::Path;
 
@@ -20,7 +21,15 @@ pub const BUILTIN_THEMES: &[&str] = &[
     "catppuccin",
     "nord",
     "debian-slate",
+    "rose-pine",
+    "gruvbox-dark",
+    "kanagawa",
+    "everforest",
+    "dracula",
     "kora-light",
+    "catppuccin-latte",
+    "rose-pine-dawn",
+    "solarized-light",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,10 +67,18 @@ impl KoraTheme {
     pub fn by_name(name: &str) -> Self {
         match name.trim().to_ascii_lowercase().as_str() {
             "tokyo-night" | "tokyonight" => Self::tokyo_night(),
-            "catppuccin" | "catppuccin-mocha" => Self::catppuccin(),
+            "catppuccin" | "catppuccin-mocha" | "mocha" => Self::catppuccin(),
             "nord" => Self::nord(),
             "debian-slate" | "debian" => Self::debian_slate(),
+            "rose-pine" | "rosepine" => Self::rose_pine(),
+            "gruvbox" | "gruvbox-dark" => Self::gruvbox_dark(),
+            "kanagawa" | "kanagawa-wave" => Self::kanagawa(),
+            "everforest" | "everforest-dark" => Self::everforest(),
+            "dracula" => Self::dracula(),
             "kora-light" | "light" => Self::kora_light(),
+            "catppuccin-latte" | "latte" => Self::catppuccin_latte(),
+            "rose-pine-dawn" | "dawn" => Self::rose_pine_dawn(),
+            "solarized-light" | "solarized" => Self::solarized_light(),
             _ => Self::kora_dark(),
         }
     }
@@ -83,7 +100,8 @@ impl KoraTheme {
         } else {
             name.trim()
         };
-        let mut t = Self::load_custom(themes_dir, effective).unwrap_or_else(|| Self::by_name(effective));
+        let mut t = Self::load_custom(themes_dir, effective)
+            .unwrap_or_else(|| Self::by_name(effective));
         t.surface_1[3] = ((u32::from(opacity_pct.clamp(45, 100)) * 255 + 50) / 100) as u8;
         if oled_care && !t.is_light() {
             t.specular_top[3] = t.specular_top[3].min(10);
@@ -101,7 +119,10 @@ impl KoraTheme {
         }
         let raw = std::fs::read_to_string(themes_dir.join(format!("{name}.toml"))).ok()?;
         let table: toml::Table = toml::from_str(&raw).ok()?;
-        let base = table.get("base").and_then(toml::Value::as_str).unwrap_or("kora-dark");
+        let base = table
+            .get("base")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("kora-dark");
         let mut t = Self::by_name(base);
         t.name = name.to_string();
         let apply = |k: &str, slot: &mut [u8; 4]| {
@@ -250,6 +271,126 @@ impl KoraTheme {
     }
 
     #[must_use]
+    pub fn rose_pine() -> Self {
+        Self {
+            name: "rose-pine".into(),
+            surface_0: [25, 23, 36, 255],
+            surface_1: [31, 29, 46, 234],
+            surface_2: [38, 35, 58, 240],
+            surface_hover: [64, 61, 82, 245],
+            surface_active: [82, 79, 103, 248],
+            border: [20, 18, 30, 140],
+            specular_top: [255, 245, 240, 20],
+            accent_start: [235, 188, 186, 255],
+            accent_end: [196, 167, 231, 255],
+            text_primary: [224, 222, 244, 255],
+            text_muted: [144, 140, 170, 255],
+            text_on_accent: [25, 23, 36, 255],
+            ok: [156, 207, 216, 255],
+            warn: [246, 193, 119, 255],
+            danger: [235, 111, 146, 255],
+            popup_bg: [31, 29, 46, 248],
+            separator: [64, 61, 82, 255],
+        }
+    }
+
+    #[must_use]
+    pub fn gruvbox_dark() -> Self {
+        Self {
+            name: "gruvbox-dark".into(),
+            surface_0: [29, 32, 33, 255],
+            surface_1: [40, 40, 40, 236],
+            surface_2: [60, 56, 54, 242],
+            surface_hover: [80, 73, 69, 246],
+            surface_active: [102, 92, 84, 248],
+            border: [24, 24, 24, 150],
+            specular_top: [251, 241, 199, 18],
+            accent_start: [250, 189, 47, 255],
+            accent_end: [142, 192, 124, 255],
+            text_primary: [235, 219, 178, 255],
+            text_muted: [168, 153, 132, 255],
+            text_on_accent: [29, 32, 33, 255],
+            ok: [184, 187, 38, 255],
+            warn: [254, 128, 25, 255],
+            danger: [251, 73, 52, 255],
+            popup_bg: [40, 40, 40, 248],
+            separator: [80, 73, 69, 255],
+        }
+    }
+
+    #[must_use]
+    pub fn kanagawa() -> Self {
+        Self {
+            name: "kanagawa".into(),
+            surface_0: [22, 22, 29, 255],
+            surface_1: [31, 31, 40, 234],
+            surface_2: [42, 42, 55, 240],
+            surface_hover: [54, 54, 70, 246],
+            surface_active: [45, 79, 103, 248],
+            border: [18, 18, 24, 145],
+            specular_top: [220, 215, 186, 18],
+            accent_start: [126, 156, 216, 255],
+            accent_end: [149, 127, 184, 255],
+            text_primary: [220, 215, 186, 255],
+            text_muted: [147, 143, 125, 255],
+            text_on_accent: [22, 22, 29, 255],
+            ok: [152, 187, 108, 255],
+            warn: [230, 195, 132, 255],
+            danger: [255, 93, 98, 255],
+            popup_bg: [31, 31, 40, 248],
+            separator: [54, 54, 70, 255],
+        }
+    }
+
+    #[must_use]
+    pub fn everforest() -> Self {
+        Self {
+            name: "everforest".into(),
+            surface_0: [35, 42, 46, 255],
+            surface_1: [45, 53, 59, 235],
+            surface_2: [52, 63, 68, 242],
+            surface_hover: [61, 72, 77, 246],
+            surface_active: [66, 80, 71, 248],
+            border: [28, 34, 38, 145],
+            specular_top: [211, 198, 170, 18],
+            accent_start: [167, 192, 128, 255],
+            accent_end: [131, 192, 146, 255],
+            text_primary: [211, 198, 170, 255],
+            text_muted: [133, 146, 137, 255],
+            text_on_accent: [35, 42, 46, 255],
+            ok: [167, 192, 128, 255],
+            warn: [219, 188, 127, 255],
+            danger: [230, 126, 128, 255],
+            popup_bg: [45, 53, 59, 248],
+            separator: [71, 82, 88, 255],
+        }
+    }
+
+    #[must_use]
+    pub fn dracula() -> Self {
+        Self {
+            name: "dracula".into(),
+            surface_0: [33, 34, 44, 255],
+            surface_1: [40, 42, 54, 234],
+            surface_2: [52, 55, 70, 240],
+            surface_hover: [68, 71, 90, 246],
+            surface_active: [80, 70, 108, 248],
+            border: [25, 26, 33, 145],
+            specular_top: [248, 248, 242, 20],
+            accent_start: [189, 147, 249, 255],
+            accent_end: [139, 233, 253, 255],
+            text_primary: [248, 248, 242, 255],
+            text_muted: [152, 162, 198, 255],
+            text_on_accent: [33, 34, 44, 255],
+            ok: [80, 250, 123, 255],
+            warn: [241, 250, 140, 255],
+            danger: [255, 85, 85, 255],
+            popup_bg: [40, 42, 54, 248],
+            separator: [68, 71, 90, 255],
+        }
+    }
+
+    #[must_use]
     pub fn kora_light() -> Self {
         Self {
             name: "kora-light".into(),
@@ -260,7 +401,7 @@ impl KoraTheme {
             surface_active: [202, 234, 236, 250],
             border: [204, 214, 226, 210],
             specular_top: [255, 255, 255, 180],
-            accent_start: [0, 148, 148, 255],
+            accent_start: [0, 130, 136, 255],
             accent_end: [37, 99, 235, 255],
             text_primary: [20, 27, 38, 255],
             text_muted: [88, 102, 122, 255],
@@ -270,6 +411,78 @@ impl KoraTheme {
             danger: [220, 38, 38, 255],
             popup_bg: [250, 251, 253, 250],
             separator: [208, 217, 228, 255],
+        }
+    }
+
+    #[must_use]
+    pub fn catppuccin_latte() -> Self {
+        Self {
+            name: "catppuccin-latte".into(),
+            surface_0: [230, 233, 239, 255],
+            surface_1: [239, 241, 245, 240],
+            surface_2: [220, 224, 232, 245],
+            surface_hover: [204, 208, 218, 248],
+            surface_active: [188, 212, 242, 250],
+            border: [188, 192, 204, 210],
+            specular_top: [255, 255, 255, 190],
+            accent_start: [30, 102, 245, 255],
+            accent_end: [114, 135, 253, 255],
+            text_primary: [76, 79, 105, 255],
+            text_muted: [108, 111, 133, 255],
+            text_on_accent: [255, 255, 255, 255],
+            ok: [64, 160, 43, 255],
+            warn: [223, 142, 29, 255],
+            danger: [210, 15, 57, 255],
+            popup_bg: [239, 241, 245, 252],
+            separator: [204, 208, 218, 255],
+        }
+    }
+
+    #[must_use]
+    pub fn rose_pine_dawn() -> Self {
+        Self {
+            name: "rose-pine-dawn".into(),
+            surface_0: [242, 233, 225, 255],
+            surface_1: [250, 244, 237, 240],
+            surface_2: [244, 237, 232, 246],
+            surface_hover: [235, 225, 218, 248],
+            surface_active: [230, 210, 218, 250],
+            border: [223, 218, 217, 215],
+            specular_top: [255, 253, 250, 190],
+            accent_start: [180, 99, 122, 255],
+            accent_end: [144, 122, 169, 255],
+            text_primary: [87, 82, 121, 255],
+            text_muted: [121, 117, 147, 255],
+            text_on_accent: [255, 255, 255, 255],
+            ok: [40, 105, 131, 255],
+            warn: [234, 157, 52, 255],
+            danger: [180, 99, 122, 255],
+            popup_bg: [255, 250, 243, 252],
+            separator: [223, 218, 217, 255],
+        }
+    }
+
+    #[must_use]
+    pub fn solarized_light() -> Self {
+        Self {
+            name: "solarized-light".into(),
+            surface_0: [238, 232, 213, 255],
+            surface_1: [253, 246, 227, 242],
+            surface_2: [238, 232, 213, 246],
+            surface_hover: [224, 217, 196, 248],
+            surface_active: [204, 226, 230, 250],
+            border: [211, 203, 184, 215],
+            specular_top: [255, 252, 244, 190],
+            accent_start: [38, 139, 210, 255],
+            accent_end: [42, 161, 152, 255],
+            text_primary: [7, 54, 66, 255],
+            text_muted: [101, 123, 131, 255],
+            text_on_accent: [253, 246, 227, 255],
+            ok: [133, 153, 0, 255],
+            warn: [181, 137, 0, 255],
+            danger: [220, 50, 47, 255],
+            popup_bg: [253, 246, 227, 252],
+            separator: [211, 203, 184, 255],
         }
     }
 }
@@ -307,4 +520,27 @@ pub fn parse_hex_rgba(raw: &str) -> Option<[u8; 4]> {
 #[must_use]
 pub fn format_hex_rgb(rgba: [u8; 4]) -> String {
     format!("#{:02x}{:02x}{:02x}", rgba[0], rgba[1], rgba[2])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wallpaper::wcag_contrast_ratio;
+
+    #[test]
+    fn all_14_builtin_themes_meet_wcag_aa_primary_text_contrast() {
+        assert_eq!(BUILTIN_THEMES.len(), 14);
+        for name in BUILTIN_THEMES {
+            let t = KoraTheme::by_name(name);
+            assert_eq!(t.name, *name);
+            let ratio = wcag_contrast_ratio(
+                [t.text_primary[0], t.text_primary[1], t.text_primary[2]],
+                [t.surface_1[0], t.surface_1[1], t.surface_1[2]],
+            );
+            assert!(
+                ratio >= 4.5,
+                "theme '{name}' failed WCAG AA text_primary contrast: {ratio:.2}"
+            );
+        }
+    }
 }

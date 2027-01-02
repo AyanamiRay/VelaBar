@@ -223,9 +223,10 @@ struct LiveRuntimeState<A: WaylandSurfaceApp> {
     text_input: Option<zwp_text_input_v3::ZwpTextInputV3>,
     cursor_device: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
 
-    // Live SHM attachment objects (destroyed immediately on HideAndReleaseShm!)
+    // Live SHM attachment objects (reused across frames; destroyed immediately on HideAndReleaseShm!)
     active_pool: Option<wl_shm_pool::WlShmPool>,
     active_buffer: Option<wl_buffer::WlBuffer>,
+    active_dims: (u32, u32),
 
     // Tracked windows & workspaces
     plasma_windows: HashMap<String, (org_kde_plasma_window::OrgKdePlasmaWindow, WindowEntry)>,
@@ -281,6 +282,7 @@ impl<A: WaylandSurfaceApp + 'static> LiveRuntimeState<A> {
                     if let Some(p) = self.active_pool.take() {
                         p.destroy();
                     }
+                    self.active_dims = (0, 0);
                     self.slot.release_on_hide();
                 }
                 SurfaceCommand::SetBlurRegions(rects) => {
@@ -402,29 +404,37 @@ impl<A: WaylandSurfaceApp + 'static> LiveRuntimeState<A> {
         #[cfg(not(target_os = "linux"))]
         return;
 
-        if let Some(old_buf) = self.active_buffer.take() {
-            old_buf.destroy();
-        }
-        if let Some(old_pool) = self.active_pool.take() {
-            old_pool.destroy();
+        let (bw, bh) = self.slot.dimensions();
+        // Reuse existing wl_shm_pool & wl_buffer when dimensions match (zero per-frame FD passing!)
+        if self.active_buffer.is_none() || self.active_dims != (bw, bh) {
+            if let Some(old_buf) = self.active_buffer.take() {
+                old_buf.destroy();
+            }
+            if let Some(old_pool) = self.active_pool.take() {
+                old_pool.destroy();
+            }
+            let stride = (bw * 4) as i32;
+            let pool = shm.create_pool(file.as_fd(), self.slot.byte_len() as i32, qh, ());
+            let buffer = pool.create_buffer(
+                0,
+                bw as i32,
+                bh as i32,
+                stride,
+                wl_shm::Format::Argb8888,
+                qh,
+                (),
+            );
+            self.active_pool = Some(pool);
+            self.active_buffer = Some(buffer);
+            self.active_dims = (bw, bh);
         }
 
-        let (bw, bh) = self.slot.dimensions();
-        let stride = (bw * 4) as i32;
-        let pool = shm.create_pool(file.as_fd(), self.slot.byte_len() as i32, qh, ());
-        let buffer = pool.create_buffer(
-            0,
-            bw as i32,
-            bh as i32,
-            stride,
-            wl_shm::Format::Argb8888,
-            qh,
-            (),
-        );
         if let Some(vp) = &self.viewport {
             vp.set_destination(self.width as i32, self.height as i32);
         }
-        surf.attach(Some(&buffer), 0, 0);
+        if let Some(buffer) = &self.active_buffer {
+            surf.attach(Some(buffer), 0, 0);
+        }
         let damage = self.slot.take_damage();
         if damage.is_empty() {
             surf.damage_buffer(0, 0, bw as i32, bh as i32);
@@ -436,8 +446,6 @@ impl<A: WaylandSurfaceApp + 'static> LiveRuntimeState<A> {
         let _cb = surf.frame(qh, ());
         self.frame_pending = true;
         surf.commit();
-        self.active_pool = Some(pool);
-        self.active_buffer = Some(buffer);
     }
 }
 
@@ -506,6 +514,7 @@ pub fn run_wayland_app<A: WaylandSurfaceApp + 'static>(
         cursor_device: None,
         active_pool: None,
         active_buffer: None,
+        active_dims: (0, 0),
         plasma_windows: HashMap::new(),
         wlr_windows: HashMap::new(),
         plasma_desktops: HashMap::new(),
@@ -640,7 +649,9 @@ pub fn run_wayland_app<A: WaylandSurfaceApp + 'static>(
 
     let started = Instant::now();
     while !state.should_exit {
-        event_loop.dispatch(Some(Duration::from_millis(50)), &mut state)?;
+        // True 0 Hz idle blocking: block infinitely in epoll when no max_runtime cap is set!
+        let dispatch_timeout = max_runtime.map(|limit| limit.saturating_sub(started.elapsed()));
+        event_loop.dispatch(dispatch_timeout, &mut state)?;
         state.process_commands(&qh);
         state.commit_frame_if_needed(&qh);
         if let Some(limit) = max_runtime {

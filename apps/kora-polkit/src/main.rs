@@ -62,7 +62,7 @@ fn main() -> Result<()> {
                         break;
                     }
                 }
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_secs(1));
             }
             Ok(())
         }

@@ -93,19 +93,9 @@ impl CpuShmTermRenderer {
             font_px,
         }
     }
-}
-
-impl TermRenderer for CpuShmTermRenderer {
-    fn backend_name(&self) -> &'static str {
-        "cpu-wl-shm"
-    }
-
-    fn cell_pitch(&self) -> (u32, u32) {
-        (self.cell_w, self.cell_h)
-    }
-
-    fn render_terminal(
-        &mut self,
+    pub fn render_into_slot(
+        &self,
+        slot: &mut ShmBufferSlot,
         vt: &TerminalState,
         atlas: &mut GlyphAtlas,
         theme: &KoraTheme,
@@ -113,8 +103,8 @@ impl TermRenderer for CpuShmTermRenderer {
     ) {
         let w = (vt.cols() as u32).saturating_mul(self.cell_w).max(64);
         let h = (vt.rows() as u32).saturating_mul(self.cell_h).max(32);
-        self.slot.ensure_size(w, h);
-        let mut canvas = self.slot.canvas(&self.corners);
+        slot.ensure_size(w, h);
+        let mut canvas = slot.canvas(&self.corners);
         let bg = kora_theme::palette::premul_argb8888(theme.surface_0);
         canvas.clear_rect(Rect::new(0, 0, w as i32, h as i32), bg);
 
@@ -160,7 +150,29 @@ impl TermRenderer for CpuShmTermRenderer {
             );
         }
 
-        self.slot.mark_damage(Rect::new(0, 0, w as i32, h as i32));
+        slot.mark_damage(Rect::new(0, 0, w as i32, h as i32));
+    }
+}
+
+impl TermRenderer for CpuShmTermRenderer {
+    fn backend_name(&self) -> &'static str {
+        "cpu-wl-shm"
+    }
+
+    fn cell_pitch(&self) -> (u32, u32) {
+        (self.cell_w, self.cell_h)
+    }
+
+    fn render_terminal(
+        &mut self,
+        vt: &TerminalState,
+        atlas: &mut GlyphAtlas,
+        theme: &KoraTheme,
+        cursor_visible: bool,
+    ) {
+        let mut temp_slot = std::mem::take(&mut self.slot);
+        self.render_into_slot(&mut temp_slot, vt, atlas, theme, cursor_visible);
+        self.slot = temp_slot;
     }
 }
 

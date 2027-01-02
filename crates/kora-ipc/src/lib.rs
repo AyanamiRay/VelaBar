@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
+pub const MAX_SUBSCRIBERS: usize = 64;
 
 /// Trusted Kora component executable basenames allowed to send privileged control broadcasts.
 pub const PRIVILEGED_COMPONENTS: &[&str] = &[
@@ -487,6 +488,10 @@ impl KoraBusHub {
         let mut shutdown = false;
         let reply = match &env.message {
             BusMessage::Subscribe { component } => {
+                let mut subs = self.subscribers.lock().unwrap();
+                if subs.len() >= MAX_SUBSCRIBERS {
+                    bail!("IPC hub reached max subscriber cap ({MAX_SUBSCRIBERS})");
+                }
                 let id = {
                     let mut next = self.next_sub_id.lock().unwrap();
                     let cur = *next;
@@ -496,7 +501,7 @@ impl KoraBusHub {
                 let snap = self.build_snapshot_envelope();
                 stream.write_all(&encode_frame(&snap)?)?;
                 let _ = stream.set_nonblocking(true);
-                self.subscribers.lock().unwrap().insert(
+                subs.insert(
                     id,
                     Subscriber {
                         component: component.clone(),
