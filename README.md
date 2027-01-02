@@ -98,7 +98,7 @@ cargo test --workspace
 # Enforce zero Clippy warnings across all 23 crates
 cargo clippy --workspace --all-targets -- -D warnings
 
-# Build split Debian .deb packages + kora-suite metapackage into ./dist/
+# Build unified Debian .deb package (`kora-desktop_<ver>_<arch>.deb`) into ./dist/
 bash scripts/build-deb.sh
 
 # Run headless runtime, IPC, redaction, and zero-hidden-memfd verification
@@ -108,7 +108,7 @@ bash scripts/verify-wayland.sh
 ### Install & Activate on Debian / Ubuntu / KDE Plasma 6
 
 ```bash
-sudo apt install ./dist/kora-suite_*.deb
+sudo apt install ./dist/kora-desktop_*.deb
 
 # Check Wayland protocols, fonts, helpers, and XDG directories
 kora doctor --fix

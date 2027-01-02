@@ -39,7 +39,7 @@ jobs:
       - name: Enforce zero Clippy warnings
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Build native Debian packages (.deb)
+      - name: Build unified native Debian package (.deb)
         env:
           DEB_ARCH: ${{ matrix.arch }}
         run: bash scripts/build-deb.sh
@@ -47,11 +47,11 @@ jobs:
       - name: Run headless runtime & zero-hidden-memfd verification
         run: bash scripts/verify-wayland.sh
 
-      - name: Upload Debian package artifacts
+      - name: Upload unified Debian package artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kora-deb-${{ matrix.arch }}
-          path: dist/*.deb
+          name: kora-desktop-deb-${{ matrix.arch }}
+          path: dist/kora-desktop_*.deb
 
   release:
     name: Publish GitHub Release
